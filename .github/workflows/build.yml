@@ -2,7 +2,8 @@
 #   macOS   -> .dmg + .zip, for Apple silicon (arm64) and Intel (x64)
 #   Windows -> NSIS installer + portable .exe
 #   Linux   -> AppImage + .deb
-# Started by hand (Actions tab -> "Build" -> "Run workflow") or by pushing a tag such as v1.5.1.
+# Started by hand (Actions tab -> "Build" -> "Run workflow", once this file is on the default branch), by pushing a tag such as v1.5.1,
+# or by a push to a development branch (main-*) whose commit message contains "[build]" (other pushes skip the build right away).
 # The packages are attached to the run as downloadable artifacts. They are not signed (no certificates are configured).
 name: Build
 
@@ -10,9 +11,12 @@ on:
   workflow_dispatch:
   push:
     tags: ['v*']
+    branches: ['main-*']
 
 jobs:
   build:
+    # Branch pushes only build when asked for with "[build]" in the commit message
+    if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '[build]')
     strategy:
       fail-fast: false
       matrix:
