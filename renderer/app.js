@@ -75,10 +75,12 @@ const setIcon = (sel, n, sz = 20) => { const e = typeof sel === 'string' ? $(sel
 
 // Address of a cover via the custom protocol podiverse-art:// (the main process loads, resizes and caches the image)
 const art = (url) => (url ? `podiverse-art://a/?u=${encodeURIComponent(url)}` : '');
-// Cover tile with a placeholder gradient; the image is only loaded once it becomes visible (lazy loading)
+// Cover tile; the image is only loaded once it becomes visible (lazy loading). Without an image - or if it cannot be loaded - the
+// placeholder of styles.css shows: a gradient of the button color with the app logo (see .cover / .np-art).
+const coverImg = (url) => h('img', { src: art(url), loading: 'lazy', decoding: 'async', alt: '', draggable: 'false', onerror: (ev) => ev.target.remove() });
 function cover(url, extra) {
   const c = h('div', { class: 'cover' + (extra ? ' ' + extra : '') });
-  if (url) c.append(h('img', { src: art(url), loading: 'lazy', decoding: 'async', alt: '', draggable: 'false' }));
+  if (url) c.append(coverImg(url));
   return c;
 }
 
@@ -717,11 +719,13 @@ const VIEWS = {
     bar(); draw();
   },
 
-  // Latest episodes of all subscriptions
-  // (like all episode lists: with a search text only the matching episodes of the view, see searchOf)
+  // Latest episodes of all subscriptions, limited to the period chosen in the settings (the main process adds it, see withSince in main.js);
+  // the header names the period. Like all episode lists: with a search text only the matching episodes of the view, see searchOf.
   async latest(route) {
     const { q, fields } = searchOf(route);
-    main.append(h('div', { class: 'page' }, pageHead(t('nav.latest'), searchSub(q)), episodeList({ kind: 'latest', q, fields }, { empty: q ? noHits(q) : h('div', { class: 'empty' }, t('latest.none')) })));
+    const range = t('set.lat.' + (SET.latestRange || '7d'));
+    main.append(h('div', { class: 'page' }, pageHead(t('nav.latest'), [range, searchSub(q)].filter(Boolean).join(' · ')),
+      episodeList({ kind: 'latest', q, fields }, { empty: q ? noHits(q) : h('div', { class: 'empty' }, h('h3', null, t('latest.none')), t('latest.noneSub')) })));
   },
   // Saved episodes
   async saved(route) {
@@ -991,7 +995,7 @@ function updateNowPlaying() {
   $('#np-sub').textContent = e ? e.show_title : ' ';
   $('#stage-title').textContent = e ? e.title : '';
   const a = $('#np-art'); a.replaceChildren();
-  if (e && (e.image_url || e.show_image)) a.append(h('img', { src: art(e.image_url || e.show_image), alt: '' }));
+  if (e && (e.image_url || e.show_image)) a.append(coverImg(e.image_url || e.show_image));
   if ('mediaSession' in navigator && e) {
     const src = e.image_url || e.show_image;
     navigator.mediaSession.metadata = new MediaMetadata({ title: e.title, artist: e.show_title, album: e.show_title, artwork: src ? [{ src: art(src), sizes: '480x480', type: 'image/jpeg' }] : [] });
@@ -1358,12 +1362,16 @@ const searchSub = (q) => (q ? t('search.for', { q }) : '');
 // Notice for a search without hits
 const noHits = (q) => h('div', { class: 'empty' }, ic('search', 40), h('h3', null, t('search.none', { q })), t('search.noneSub'));
 const searchInput = $('#search');
-// Shows the route's search text in the field and adapts the placeholder to the view (called by go() and after a language change).
+// Shows the route's search text in the field and adapts the placeholder to the view (called by go() and after a language change):
+// next to the magnifier the placeholder names the searched area (the view, 'Podcast directory' or 'This show') - short so that it fits
+// into the sidebar in every language; the tooltip says it in full ('Search in ...').
 // The text is only replaced if it differs from what was typed (apart from spaces at the ends) so that typing is not disturbed.
 function syncSearchField() {
   const r = state.route || { name: 'home' };
   if (searchInput.value.trim() !== (r.q || '')) searchInput.value = r.q || '';
-  searchInput.placeholder = r.name === 'discover' ? t('search.phDir') : r.name === 'show' ? t('search.phShow') : t('search.phIn', { v: t('nav.' + (VIEWS[r.name] ? r.name : 'home')) });
+  const area = r.name === 'discover' ? t('search.phDir') : r.name === 'show' ? t('search.phShow') : t('nav.' + (VIEWS[r.name] ? r.name : 'home'));
+  searchInput.placeholder = area;
+  searchInput.title = t('search.phIn', { v: area });
 }
 // Runs the search in the current view: the view is rebuilt with the new search text (without a new history entry)
 function runSearch(v) {
@@ -1513,8 +1521,10 @@ const applyStatsUI = () => $('#btn-stats').classList.toggle('hidden', SET.stats 
 // Selection values of the skip distances (seconds) and update intervals
 const SKIP_OPTS = [5, 10, 15, 30, 45, 60, 90, 120];
 const INTERVAL_KEYS = ['never', '1h', '6h', '12h', '1d', '1w'];
+// Periods of the 'Latest episodes' view (see LATEST_RANGES in main.js)
+const LATEST_KEYS = ['refresh', '24h', '48h', '7d', '14d', '1m', 'all'];
 // Current settings (initial values, overwritten with the stored ones at startup)
-let SET = { dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, systemLangs: [] };
+let SET = { dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', systemLangs: [] };
 const ACCENT_KEYS = ['purple', 'blue', 'teal', 'green', 'orange', 'red', 'pink'];
 // Button color: sets data-accent on the <html> element; the matching colors are in styles.css
 function applyAccent() { document.documentElement.dataset.accent = SET.accent || 'teal'; }
@@ -1533,7 +1543,7 @@ function applyLang() {
 async function saveSetting(patch) { SET = { ...SET, ...(await api.settings.set(patch)) }; }
 // Settings window with four tabs; changes take effect immediately:
 //   Interface: language, appearance (system/light/dark), button color
-//   Podcasts:  update interval, update at startup, 'Discover' on/off, the podcasts hidden from 'Discover' (reset button, only while 'Discover' is on and there are any)
+//   Podcasts:  update interval, period of 'Latest episodes', update at startup, 'Discover' on/off, the podcasts hidden from 'Discover' (reset button, only while 'Discover' is on and there are any)
 //   Downloads: download folder and parallelism, delete downloads after playing
 //   Other:     skip distances, statistics
 // Open tab of the settings window ('ui' = interface, 'pod' = podcasts, 'dl' = downloads, 'misc' = other)
@@ -1566,9 +1576,10 @@ async function openSettings() {
       row(t('set.lang'), sel(SET.lang, [['auto', t('set.langAuto', { l: sysName })], ...LANG_ORDER.map((c) => [c, I18N[c]._name])], async (v) => { await saveSetting({ lang: v }); applyLang(); rerender(); openSettings(); })),
       row(t('set.theme'), seg),
       row(t('set.accent'), h('div', { class: 'swatches' }, ACCENT_KEYS.map((k) => h('button', { class: 'sw' + (k === SET.accent ? ' on' : ''), 'data-accent': k, title: t('acc.' + k), 'aria-label': t('acc.' + k), onclick: async () => { await saveSetting({ accent: k, accentChosen: true }); applyAccent(); openSettings(); } }))))),
-    // Tab 'Podcasts': update interval, update at startup, 'Discover' on/off, hidden podcasts (reset only while 'Discover' is on and there are any)
+    // Tab 'Podcasts': update interval, period of 'Latest episodes', update at startup, 'Discover' on/off, hidden podcasts (reset only while 'Discover' is on and there are any)
     panel('pod',
       row(t('set.upd'), sel(SET.interval, INTERVAL_KEYS.map((k) => [k, t('set.upd' + k[0].toUpperCase() + k.slice(1))]), (v) => saveSetting({ interval: v }))),
+      row(t('set.latest'), sel(SET.latestRange || '7d', LATEST_KEYS.map((k) => [k, t('set.lat.' + k)]), async (v) => { await saveSetting({ latestRange: v }); if (state.route && state.route.name === 'latest') rerender(); })),
       h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.onStart ? { checked: '' } : {}), onchange: (ev) => saveSetting({ onStart: ev.target.checked }) }), t('set.onStart')),
       h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.discoverOn !== false ? { checked: '' } : {}), onchange: async (ev) => {
         await saveSetting({ discoverOn: ev.target.checked }); applyDiscoverUI();

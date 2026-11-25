@@ -1,6 +1,6 @@
 {
   "name": "podiverse",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Podiverse - subscribe to, download and listen to podcasts (audio and video)",
   "main": "src/main.js",
   "scripts": {
@@ -51,6 +51,7 @@
         "deb"
       ],
       "category": "AudioVideo",
+      "maintainer": "Podiverse",
       "icon": "build/icon.png"
     }
   },

@@ -52,12 +52,16 @@ const LANGS = ['de', 'en', 'da', 'fr', 'ga', 'it', 'nl', 'no', 'pt', 'sv', 'es']
 const ACCENTS = ['purple', 'blue', 'teal', 'green', 'orange', 'red', 'pink'];
 // Update intervals in milliseconds ('never' = 0 = no automatic update)
 const INTERVALS = { never: 0, '1h': 3600e3, '6h': 6 * 3600e3, '12h': 12 * 3600e3, '1d': 864e5, '1w': 7 * 864e5 };
+// Periods of the 'Latest episodes' view: only episodes published within this period are shown. 'refresh' = published since the update
+// before the last full update (i.e. the episodes the last update brought), 'all' = no time limit. The value is the length in ms.
+const LATEST_RANGES = { refresh: -1, '24h': 864e5, '48h': 2 * 864e5, '7d': 7 * 864e5, '14d': 14 * 864e5, '1m': 30 * 864e5, all: 0 };
 // Allowed skip distances (seconds) of the forward/back buttons
 const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
 // Default values of all settings. accent = button color: until the user picks a color (accentChosen) the default 'teal' applies.
 // autoDeleteDl = delete a downloaded episode after it has been played to the end, discoverOn = the 'Discover' view (search in the Apple directory and charts) is available.
-// lastRefresh = time of the last full update (used for the interval)
-const DEFAULTS = { dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, lastRefresh: 0 };
+// latestRange = period of the 'Latest episodes' view (see LATEST_RANGES), lastRefresh = time of the last full update (used for the interval),
+// prevRefresh = time of the full update before it (start of the period 'since the last update')
+const DEFAULTS = { dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', lastRefresh: 0, prevRefresh: 0 };
 // Current settings in memory (saved to settings.json on every change)
 let settings = { ...DEFAULTS };
 // Path of the settings file inside the data folder
@@ -82,7 +86,9 @@ function setSettings(p, save = true) {
   if (typeof p.onStart === 'boolean') settings.onStart = p.onStart;
   if (typeof p.autoDeleteDl === 'boolean') settings.autoDeleteDl = p.autoDeleteDl;
   if (typeof p.discoverOn === 'boolean') settings.discoverOn = p.discoverOn;
+  if (p.latestRange in LATEST_RANGES) settings.latestRange = p.latestRange;
   if (Number.isFinite(p.lastRefresh)) settings.lastRefresh = p.lastRefresh;
+  if (Number.isFinite(p.prevRefresh)) settings.prevRefresh = p.prevRefresh;
   if (save) { try { fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch { /* the settings cannot be saved (e.g. read-only folder): keep working with the values in memory */ } }
 }
 // The target folder is determined anew for every download so that a change takes effect immediately.
@@ -98,7 +104,7 @@ function applyTheme() {
   if (win && !win.isDestroyed()) win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff');
 }
 // Settings that are passed on to the UI (including the system languages for automatic language detection, and the program version)
-const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'teal', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn,
+const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'teal', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn, latestRange: settings.latestRange,
   systemLangs: [...app.getPreferredSystemLanguages(), app.getLocale()], version: app.getVersion() });
 // Start time of the program (for the delayed catch-up update)
 const STARTED = Date.now();
@@ -341,7 +347,7 @@ let refreshing = false;
 async function refreshAll(force = false) {
   if (refreshing) return;
   refreshing = true;
-  setSettings({ lastRefresh: Date.now() });
+  setSettings({ prevRefresh: settings.lastRefresh, lastRefresh: Date.now() });
   const ids = db.prepare('SELECT id FROM shows WHERE subscribed=1 ORDER BY last_refresh IS NOT NULL, last_refresh').all().map((r) => r.id);
   let done = 0;
   send('refresh:state', { running: true, done, total: ids.length });
@@ -730,6 +736,14 @@ async function analyzeImport(session) {
   await analyzeEntries(session, session.entries, true);
 }
 
+// The 'Latest episodes' view only shows the episodes of the period chosen in the settings: adds sc.since (earliest publication date in ms,
+// 0 = no limit). Computed here and not in the UI so that 'since the last update' always uses the current update time.
+function withSince(sc) {
+  if (!sc || sc.kind !== 'latest') return sc;
+  const ms = LATEST_RANGES[settings.latestRange];
+  return { ...sc, since: ms === -1 ? settings.prevRefresh : ms ? Date.now() - ms : 0 };
+}
+
 // Registers all IPC handlers (once at startup)
 function registerIpc() {
   // Subscribed shows for the overview - including the number of new unplayed episodes (since 14 days before subscribing) and the date of the newest episode
@@ -883,8 +897,8 @@ function registerIpc() {
   handle('discover:unblockAll', () => { run('DELETE FROM discover_blocked'); });
 
   // Episode lists: count and (paginated) sections for the UI's virtual list; 'sc' describes the view (see scope() in db.js)
-  handle('eps:count', (sc) => DB.count(db, sc));
-  handle('eps:range', (sc, off, lim) => DB.range(db, sc, off, lim));
+  handle('eps:count', (sc) => DB.count(db, withSince(sc)));
+  handle('eps:range', (sc, off, lim) => DB.range(db, withSince(sc), off, lim));
   // One episode with details of its show
   handle('eps:get', (id) => get(`SELECT e.*, s.title AS show_title, s.image_url AS show_image, s.author AS show_author
     FROM episodes e JOIN shows s ON s.id=e.show_id WHERE e.id=?`, id));

@@ -39,16 +39,19 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
 
 - **Search**: the search field in the sidebar only searches - what it searches depends on the current view: Discover = the whole Apple podcast
   directory, Shows = the subscribed shows, Latest episodes / Up next / Saved / Downloads / Listen now = the episodes of that view, show page = the
-  episodes of that show. The filters of the view still apply. The button in the search field chooses the searched fields: podcast names,
+  episodes of that show. The placeholder names the searched area. The filters of the view still apply. The button in the search field chooses the searched fields: podcast names,
   episode titles and podcast descriptions (all three by default, at least one stays selected)
 - **Add feed**: "Add feed…" in the sidebar (above "Import OPML…") subscribes to a podcast by its feed URL - also when Discover is switched off
 - **Discover**: top charts (per country and category, up to 200) and search in the Apple directory. For a search the country can be
   "All countries" (default): Apple has no list across all countries, so the search asks several large storefronts and merges the results.
   Results can be filtered (category, hide subscribed) and sorted; subscribed podcasts are marked with a check mark. Right click on a podcast: subscribe / unsubscribe,
   information, or "do not suggest again" (the list of hidden podcasts can be reset in the settings). The whole view can be switched off in the settings
-- **Library**: shows, latest episodes, up next (queue), saved, downloaded
+- **Library**: shows, latest episodes, up next (queue), saved, downloaded. "Latest episodes" shows the episodes published within the period chosen in the
+  settings (since the last update, 24 h, 48 h, 7 days (default), 14 days, last month, unlimited); "since the last update" means published after the
+  full update before the most recent one, i.e. the episodes the most recent update brought
+- **Covers**: without a cover image a placeholder appears - a gradient of the chosen button color with the app logo in a paler shade of that color
 - **Listen now**: "Continue listening" + new episodes
-- **Player**: configurable skip buttons (5-120 s), speed 0.25-2x (round button, as high as the other player buttons), sleep timer (including "end of episode"), volume, media keys,
+- **Player**: configurable skip buttons (5-120 s), speed 0.25-2x (capsule button of fixed size, as high as the other player buttons), sleep timer (including "end of episode"), volume, media keys,
   playback position stored per episode; video podcasts are shown large, small (floating) or full screen
 - **Downloads** for offline listening (own folder, 1-5 parallel downloads), optionally automatic for new episodes of a show.
   Every podcast gets its own sub folder named after it (characters that are not allowed in folder names are replaced by a space or removed);
@@ -63,7 +66,7 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   Feeds that fail during the analysis get a second attempt; the ones that still fail are listed by name in a collapsible list.
   A "check again" link next to that list tries them once more (a single attempt per click) (e.g. after the connection or the server is back) and updates the lists and numbers.
   While the import is running in the background, a hint with the progress is shown in the sidebar
-- **Settings** (gear at the top right), in four tabs: Interface (language, appearance system/light/dark, button color), Podcasts (update interval, update at startup,
+- **Settings** (gear at the top right), in four tabs: Interface (language, appearance system/light/dark, button color), Podcasts (update interval, period of "Latest episodes", update at startup,
   Discover on/off, reset of hidden podcasts), Downloads (folder, parallel downloads, delete after playing), Other (skip distances, statistics)
 
 ## Performance with many podcasts

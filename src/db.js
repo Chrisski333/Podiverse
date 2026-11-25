@@ -169,14 +169,14 @@ function searchCond(q, fields) {
 
 // scope(): translates the description of a view into SQL parts. sc.kind selects the view:
 //   show        all episodes of a show (sc.showId)
-//   latest      newest episodes of all subscriptions (at most 1000)
+//   latest      newest episodes of all subscriptions, published at sc.since or later (the period chosen in the settings; 0 = all)
 //   unplayed    unplayed episodes since 14 days before subscribing (at most 500)
 //   downloads   running/waiting downloads first, then the downloaded episodes in the order sc.sort (see DL_SORTS; default: most recently downloaded first)
 //   saved       saved episodes
 //   continue    started, unfinished episodes (at most 50)
 //   queue       the queue in its order
 // sc.q / sc.fields: optional search text and the fields it is searched in (see searchCond). The search only looks at the entries the view
-// shows without a search: for views with an upper limit ('latest' etc.) it searches within those entries, not beyond them.
+// shows without a search: for views with an upper limit ('unplayed', 'continue') it searches within those entries, not beyond them.
 // sc.showIds / sc.langs / sc.cats / sc.played: optional filters (lists of podcast ids, language codes, category names, and 'played' / 'unplayed').
 // 'cap' limits the list length (0 = unlimited).
 function scope(sc) {
@@ -186,7 +186,7 @@ function scope(sc) {
   let cap = 0;
   switch (sc.kind) {
     case 'show': where.push('e.show_id = ?'); params.push(sc.showId); break;
-    case 'latest': where.push('s.subscribed = 1'); cap = 1000; break;
+    case 'latest': where.push('s.subscribed = 1'); if (sc.since > 0) { where.push('e.pub_date >= ?'); params.push(sc.since); } break;
     case 'unplayed': where.push('s.subscribed = 1', 'e.played = 0', 'e.pub_date > s.added_at - 1209600000'); cap = 500; break;
     case 'downloads': where.push('e.dl_state IS NOT NULL'); order = "(e.dl_state = 'done'), " + (DL_SORTS[sc.sort] || DL_SORTS.dlDesc) + ', e.id'; break;
     case 'saved': where.push('e.saved = 1'); order = 'e.saved_at DESC'; break;

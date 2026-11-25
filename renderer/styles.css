@@ -13,6 +13,8 @@
   --accent: #a23fe0; --accent2: #7b3bf0; --fill: #a23fe0; --track: rgba(0,0,0,.16); --hover: rgba(0,0,0,.05); --card: #f2f2f5; --shadow: 0 8px 30px rgba(0,0,0,.18);
   --player: rgba(250,250,252,.92);
   --radius: 8px; --radius-in: 6px;
+  /* App logo (P with sound waves, same shape as build/icon.png) as a mask for the cover placeholder */
+  --logo: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%2792%2044%20330%20370%27%3E%3Ccircle%20cx%3D%27190%27%20cy%3D%27205%27%20r%3D%2778%27%2F%3E%3Cpath%20d%3D%27M112%20205h40v175a20%2020%200%200%201-40%200z%27%2F%3E%3Cpath%20d%3D%27M277.7%20126.0A118%20118%200%200%201%20277.7%20284.0%27%20fill%3D%27none%27%20stroke%3D%27%23000%27%20stroke-width%3D%2722%27%20stroke-linecap%3D%27round%27%20stroke-opacity%3D%271%27%2F%3E%3Cpath%20d%3D%27M311.9%2095.3A164%20164%200%200%201%20311.9%20314.7%27%20fill%3D%27none%27%20stroke%3D%27%23000%27%20stroke-width%3D%2722%27%20stroke-linecap%3D%27round%27%20stroke-opacity%3D%270.8%27%2F%3E%3Cpath%20d%3D%27M346.1%2064.5A210%20210%200%200%201%20346.1%20345.5%27%20fill%3D%27none%27%20stroke%3D%27%23000%27%20stroke-width%3D%2722%27%20stroke-linecap%3D%27round%27%20stroke-opacity%3D%270.58%27%2F%3E%3C%2Fsvg%3E");
   color-scheme: light dark;
 }
 /* Dark mode: overrides the variables */
@@ -40,11 +42,11 @@ svg { display: block; }
 .mac #sidebar .drag { height: 28px; -webkit-app-region: drag; }
 .search { position: relative; margin-bottom: 14px; }
 .search svg { position: absolute; left: 9px; top: 8px; color: var(--fg2); }
-#search { width: 100%; height: 32px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--bg); color: var(--fg); padding: 0 32px 0 30px; font: inherit; text-overflow: ellipsis; }
-/* The placeholder names the view that is searched; slightly smaller so that it fits, and cut with '…' if it is still too long */
-#search::placeholder { font-size: 12px; }
+#search { width: 100%; height: 32px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--bg); color: var(--fg); padding: 0 30px 0 30px; font: inherit; text-overflow: ellipsis; }
+/* The placeholder names the searched area (see syncSearchField in app.js); cut with '…' should it ever be too long */
+#search::placeholder { font-size: 13px; }
 /* Button at the right end of the search field: chooses the searched fields; highlighted while not all fields are searched */
-#search-opts { position: absolute; right: 3px; top: 3px; width: 26px; height: 26px; border-radius: var(--radius-in); display: grid; place-items: center; color: var(--fg2); }
+#search-opts { position: absolute; right: 2px; top: 3px; width: 26px; height: 26px; border-radius: var(--radius-in); display: grid; place-items: center; color: var(--fg2); }
 #search-opts svg { position: static; }
 #search-opts:hover { background: var(--hover); color: var(--fg); }
 #search-opts.on { color: var(--accent); }
@@ -90,8 +92,13 @@ h2.sec { font-size: 19px; margin: 26px 0 12px; display: flex; align-items: cente
 .vhost { position: relative; }
 .vhost > * { position: absolute; }
 .tile { cursor: pointer; }
-.tile .cover, .cover { width: 100%; aspect-ratio: 1; border-radius: var(--radius); background: linear-gradient(135deg, #c9a0ff, #7b6bff); object-fit: cover; box-shadow: 0 1px 4px rgba(0,0,0,.2); display: block; position: relative; overflow: hidden; }
-.cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.tile .cover, .cover { width: 100%; aspect-ratio: 1; border-radius: var(--radius); object-fit: cover; box-shadow: 0 1px 4px rgba(0,0,0,.2); display: block; position: relative; overflow: hidden; }
+/* Placeholder while there is no cover (none in the feed, still loading or not loadable): a gradient of the chosen button color (--fill) */
+/* with the app logo in a paler shade of the same color. The logo (::before) lies under the image; the image is positioned so that it covers it. */
+.cover, .np-art { background: linear-gradient(135deg, color-mix(in srgb, var(--fill) 55%, #fff), var(--fill)); }
+.cover::before, .np-art::before { content: ""; position: absolute; inset: 22%; background: color-mix(in srgb, var(--fill) 25%, #fff); opacity: .75;
+  -webkit-mask: var(--logo) center / contain no-repeat; mask: var(--logo) center / contain no-repeat; }
+.cover img, .np-art img { position: relative; width: 100%; height: 100%; object-fit: cover; display: block; }
 .tile:hover .cover { filter: brightness(.94); }
 .tile .t { font-weight: 600; margin-top: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile .a { color: var(--fg2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -180,13 +187,12 @@ h2.sec { font-size: 19px; margin: 26px 0 12px; display: flex; align-items: cente
 .icon-btn.big { width: 44px; height: 44px; border-radius: 22px; }
 .icon-btn.on { color: var(--accent); }
 .icon-btn[disabled] { opacity: .35; pointer-events: none; }
-/* Speed button: as high as the round icon buttons next to it (sleep timer etc.) and just as round - a circle for short values such as 1x, */
-/* a capsule with round ends for longer ones such as 1.25x */
-#p-speed { background: var(--card); height: 32px; min-width: 32px; border-radius: 16px; padding: 0 8px; font-weight: 600; font-size: 12px; display: inline-grid; place-items: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* Speed button: as high as the round icon buttons next to it (sleep timer etc.) with round ends. It always has the same size - a capsule */
+/* wide enough for the longest value (e.g. 1.25x), because those do not fit into a circle */
+#p-speed { background: var(--card); height: 32px; width: 52px; border-radius: 16px; padding: 0; font-weight: 600; font-size: 12px; display: inline-grid; place-items: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
 #p-speed:hover { filter: brightness(.95); }
 .p-center { display: flex; align-items: center; gap: 12px; background: var(--card); border-radius: var(--radius); padding: 8px 12px 8px 8px; height: 64px; min-width: 0; }
-.np-art { width: 48px; height: 48px; border-radius: var(--radius); flex: none; overflow: hidden; background: linear-gradient(135deg, #c9a0ff, #7b6bff); }
-.np-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.np-art { width: 48px; height: 48px; border-radius: var(--radius); flex: none; overflow: hidden; position: relative; }
 .np-body { flex: 1; min-width: 0; }
 .np-title { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .np-sub { font-size: 12px; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
