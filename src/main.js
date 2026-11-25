@@ -1,0 +1,1022 @@
+// Podiverse - main process (Electron "main" process).
+// Responsibilities of this file:
+//   * create the window and provide the custom protocols (podiverse-media://, podiverse-art://)
+//   * open the database (SQLite, see db.js) and answer all requests from the UI (IPC)
+//   * load, parse (in worker threads) and store podcast feeds; subscriptions, downloads, statistics, OPML
+//   * manage the settings (settings.json)
+// The UI (renderer/) has no direct access to files or Node APIs: it talks to this process exclusively
+// through the interface exposed in preload.js.
+'use strict';
+// Electron modules: app (lifecycle), BrowserWindow (windows), ipcMain (requests from the UI), protocol (custom URL schemes),
+// net (networking with the Chromium stack), shell (system functions), dialog (file dialogs), nativeImage (image processing), Menu, nativeTheme (light/dark)
+const { app, BrowserWindow, ipcMain, protocol, net, shell, dialog, nativeImage, Menu, nativeTheme } = require('electron');
+// Node standard modules: paths, file system, hashes, streams and worker threads
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const { Readable, Transform } = require('stream');
+const { pipeline } = require('stream/promises');
+const { Worker } = require('worker_threads');
+// Own database module (schema, queries for episode lists)
+const DB = require('./db');
+
+// Register the custom URL schemes (must happen before the 'ready' event):
+//   podiverse-media://  serves downloaded episodes (with Range support so that seeking works)
+//   podiverse-art://    serves resized, cached cover images
+// bypassCSP: the UI's Content-Security-Policy must not block these schemes
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'podiverse-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true } },
+  { scheme: 'podiverse-art', privileges: { standard: true, secure: true, supportFetchAPI: true, bypassCSP: true } },
+]);
+
+// Data folder override for development/testing: PODIVERSE_DATA=<folder> keeps the database, settings, downloads and cache
+// out of the real user profile. Must happen before requestSingleInstanceLock and before the 'ready' event.
+if (process.env.PODIVERSE_DATA) app.setPath('userData', process.env.PODIVERSE_DATA);
+// Allow only one program instance; a second instance quits and brings the first one to the front (see 'second-instance' below)
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) app.quit();
+
+// Main window (null while none exists)
+let win = null;
+// Database connection; set to null on quit so that late requests are answered with nothing instead of crashing
+let db = null;
+// Default folders inside the data folder: { downloads, art } - set at startup
+let dirs = {};
+// Identification used towards feed and media servers
+const UA = `Podiverse/${app.getVersion()} (+podcast client)`;
+
+/* ---------- Settings ---------- */
+// Supported UI languages (codes as in renderer/i18n-*.js)
+const LANGS = ['de', 'en', 'da', 'fr', 'ga', 'it', 'nl', 'no', 'pt', 'sv', 'es'];
+// Selectable button colors (the actual color values are in renderer/styles.css)
+const ACCENTS = ['purple', 'blue', 'teal', 'green', 'orange', 'red', 'pink'];
+// Update intervals in milliseconds ('never' = 0 = no automatic update)
+const INTERVALS = { never: 0, '1h': 3600e3, '6h': 6 * 3600e3, '12h': 12 * 3600e3, '1d': 864e5, '1w': 7 * 864e5 };
+// Allowed skip distances (seconds) of the forward/back buttons
+const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
+// Default values of all settings. accent = button color: until the user picks a color (accentChosen) the default 'teal' applies.
+// autoDeleteDl = delete a downloaded episode after it has been played to the end, discoverOn = the 'Discover' view (and the search field) is available.
+// lastRefresh = time of the last full update (used for the interval)
+const DEFAULTS = { dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, lastRefresh: 0 };
+// Current settings in memory (saved to settings.json on every change)
+let settings = { ...DEFAULTS };
+// Path of the settings file inside the data folder
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+// Reads settings.json (if present). If the file is missing or broken, the defaults apply.
+function loadSettings() {
+  try { const j = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); setSettings(j, false); } catch { /* no or broken file: the defaults apply */ }
+}
+// Applies settings from 'p' - every value is validated individually (type/range), invalid values are ignored.
+// save=false: change in memory only (used when loading the file).
+function setSettings(p, save = true) {
+  if (p.lang === 'auto' || LANGS.includes(p.lang)) settings.lang = p.lang;
+  if (['auto', 'light', 'dark'].includes(p.theme)) settings.theme = p.theme;
+  if (Number.isInteger(p.dlParallel) && p.dlParallel >= 1 && p.dlParallel <= 5) settings.dlParallel = p.dlParallel;
+  if (typeof p.downloadDir === 'string' && p.downloadDir.length < 1000 && (p.downloadDir === '' || path.isAbsolute(p.downloadDir))) settings.downloadDir = p.downloadDir;
+  if (typeof p.stats === 'boolean') settings.stats = p.stats;
+  if (SKIPS.includes(p.skipBack)) settings.skipBack = p.skipBack;
+  if (SKIPS.includes(p.skipFwd)) settings.skipFwd = p.skipFwd;
+  if (ACCENTS.includes(p.accent)) settings.accent = p.accent;
+  if (typeof p.accentChosen === 'boolean') settings.accentChosen = p.accentChosen;
+  if (p.interval in INTERVALS) settings.interval = p.interval;
+  if (typeof p.onStart === 'boolean') settings.onStart = p.onStart;
+  if (typeof p.autoDeleteDl === 'boolean') settings.autoDeleteDl = p.autoDeleteDl;
+  if (typeof p.discoverOn === 'boolean') settings.discoverOn = p.discoverOn;
+  if (Number.isFinite(p.lastRefresh)) settings.lastRefresh = p.lastRefresh;
+  if (save) { try { fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch { /* the settings cannot be saved (e.g. read-only folder): keep working with the values in memory */ } }
+}
+// The target folder is determined anew for every download so that a change takes effect immediately.
+function dlDir() {
+  const d = settings.downloadDir;
+  if (d) { try { fs.mkdirSync(d, { recursive: true }); fs.accessSync(d, fs.constants.W_OK); return d; } catch { /* the chosen folder is unusable: fall back to the default folder */ } }
+  return dirs.downloads;
+}
+// Sets the color scheme of the program. With nativeTheme.themeSource the UI (CSS 'prefers-color-scheme') either follows the
+// operating system ('system') or stays fixed light/dark. Also adjusts the window background color (no flashing).
+function applyTheme() {
+  nativeTheme.themeSource = settings.theme === 'auto' ? 'system' : settings.theme;
+  if (win && !win.isDestroyed()) win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff');
+}
+// Settings that are passed on to the UI (including the system languages for automatic language detection, and the program version)
+const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'teal', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn,
+  systemLangs: [...app.getPreferredSystemLanguages(), app.getLocale()], version: app.getVersion() });
+// Start time of the program (for the delayed catch-up update)
+const STARTED = Date.now();
+const CATCHUP_DELAY = 15 * 60e3; // an overdue update (with update-at-startup disabled) is made up for only 15 minutes after the start
+// Called every minute: updates all podcasts when the configured interval has elapsed.
+// If the update at startup is disabled, an overdue update is made up for at the earliest CATCHUP_DELAY after program start.
+function autoRefreshTick() {
+  const ms = INTERVALS[settings.interval];
+  if (!settings.onStart && Date.now() - STARTED < CATCHUP_DELAY) return;
+  if (ms && Date.now() - settings.lastRefresh >= ms) refreshAll(false);
+}
+
+// General helper functions
+/* ---------- Helper functions ---------- */
+// Limits the number of concurrently running asynchronous tasks (e.g. downloads, feed requests).
+// max may be a number or a function (the limit is then re-read on every decision, so a changed setting takes effect immediately).
+// Returns a function to which a task (async function) is passed; it yields a promise with the task's result.
+// .pump() starts waiting tasks in case the limit was raised.
+function limiter(max) {
+  let active = 0; const q = [];
+  const cap = () => (typeof max === 'function' ? max() : max);
+  const next = () => {
+    while (active < cap() && q.length) {
+      active++;
+      const { fn, res, rej } = q.shift();
+      fn().then(res, rej).finally(() => { active--; next(); });
+    }
+  };
+  const run = (fn) => new Promise((res, rej) => { q.push({ fn, res, rej }); next(); });
+  run.pump = next;
+  return run;
+}
+// Sends an event to the UI (if the window still exists)
+const send = (ch, data) => { if (win && !win.isDestroyed()) win.webContents.send(ch, data); };
+let changedTimer = null;
+// Tells the UI that data has changed. Several notifications within 250 ms are merged into one so that
+// mass changes (feed update, OPML import) do not make the UI rebuild constantly.
+function dataChanged() {
+  clearTimeout(changedTimer);
+  changedTimer = setTimeout(() => send('data:changed'), 250);
+}
+// SHA-1 hash as hex text (only used to build unique file names in the cover cache, not for security)
+const sha1 = (s) => crypto.createHash('sha1').update(s).digest('hex');
+// Mapping file extension -> MIME type for served media files
+const MIME = { '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.wav': 'audio/wav',
+  '.flac': 'audio/flac', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.jpg': 'image/jpeg' };
+
+// Serves a local file as an HTTP response (for podiverse-media:// and podiverse-art://).
+// Supports 'Range' requests (partial content) that the media player needs for seeking and preloading:
+//   206 + Content-Range for a valid range, 416 for an invalid one, otherwise 200 with the whole file.
+// cache: optional Cache-Control header (covers never change).
+async function serveFile(file, req, type, cache) {
+  const st = await fs.promises.stat(file);
+  const size = st.size;
+  const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes' };
+  if (cache) headers['Cache-Control'] = cache;
+  const range = req.headers.get('range');
+  const m = range && /bytes=(\d*)-(\d*)/.exec(range);
+  if (m) {
+    let start = m[1] ? +m[1] : 0, end = m[2] ? +m[2] : size - 1;
+    if (!m[1] && m[2]) { start = Math.max(0, size - +m[2]); end = size - 1; }
+    end = Math.min(end, size - 1);
+    if (start >= size || end < start) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+    headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+    headers['Content-Length'] = String(end - start + 1);
+    return new Response(Readable.toWeb(fs.createReadStream(file, { start, end })), { status: 206, headers });
+  }
+  headers['Content-Length'] = String(size);
+  return new Response(Readable.toWeb(fs.createReadStream(file)), { status: 200, headers });
+}
+
+// Network request with a time limit (default 30 s); aborts via AbortController if the server does not answer. Follows redirects.
+async function fetchWithTimeout(url, opts = {}, ms = 30000) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), ms);
+  try { return await net.fetch(url, { ...opts, signal: ac.signal, redirect: 'follow' }); }
+  finally { clearTimeout(t); }
+}
+
+// Parsing large XML feeds happens in worker threads (feedworker.js) so that the window and playback never stutter.
+// There are at most two workers; jobs are distributed round-robin.
+/* ---------- Worker pool for parsing ---------- */
+// workers = started workers; wi = next worker (round robin); wid = running job id; wpending = open jobs (id -> promise functions)
+const workers = [];
+let wi = 0, wid = 0;
+const wpending = new Map();
+// Returns the next worker; starts a new one if needed (max. 2) and wires its replies to the waiting promises.
+function getWorker() {
+  if (workers.length < 2) {
+    const w = new Worker(path.join(__dirname, 'feedworker.js'));
+    w.on('message', ({ id, result, error }) => {
+      const p = wpending.get(id); if (!p) return; wpending.delete(id);
+      error ? p.rej(new Error(error)) : p.res(result);
+    });
+    w.on('error', (e) => { for (const p of wpending.values()) p.rej(e); wpending.clear(); });
+    workers.push(w);
+  }
+  return workers[wi++ % workers.length];
+}
+// Sends XML to a worker for parsing. outlines=true: the text is an OPML file (list of feed URLs), otherwise a podcast feed.
+// Returns a promise with the result or an error.
+function parseInWorker(xml, outlines = false) {
+  return new Promise((res, rej) => {
+    const id = ++wid; wpending.set(id, { res, rej });
+    getWorker().postMessage({ id, xml, outlines });
+  });
+}
+
+// Loading feeds and writing them to the database
+/* ---------- Feeds ---------- */
+// Loads a feed. With ETag/Last-Modified (conditional request) the server answers unchanged feeds with just 304 -> {notModified:true}.
+// Otherwise: the feed text plus ETag/Last-Modified for the next conditional request.
+async function fetchFeed(url, cond = {}) {
+  const headers = { 'User-Agent': UA, Accept: 'application/rss+xml, application/xml, text/xml, */*' };
+  if (cond.etag) headers['If-None-Match'] = cond.etag;
+  if (cond.lm) headers['If-Modified-Since'] = cond.lm;
+  const res = await fetchWithTimeout(url, { headers });
+  if (res.status === 304) return { notModified: true };
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return { text: await res.text(), etag: res.headers.get('etag'), lm: res.headers.get('last-modified') };
+}
+
+// applyFeed: writes the show and episodes of a parsed feed in one database transaction (all or nothing).
+//   - If the show (same feed URL) does not exist yet, it is created.
+//   - Fields manually changed by the user (see user_edits) are NOT overwritten with feed values ('keep').
+//   - Episodes are inserted/updated via UPSERT (unique by show_id + guid); playback position and downloads are preserved.
+// Returns: { showId, newIds } - newIds are the ids of newly added episodes (for automatic downloads).
+function applyFeed(feedUrl, parsed, meta, { subscribe } = {}) {
+  const { show, episodes } = parsed;
+  const now = Date.now();
+  return DB.tx(db, () => {
+    let row = db.prepare('SELECT id, subscribed, user_edits, title, author, description, language, copyright, cats FROM shows WHERE feed_url = ?').get(feedUrl);
+    if (!row) {
+      const r = db.prepare('INSERT INTO shows(feed_url,added_at) VALUES(?,?)').run(feedUrl, now);
+      row = { id: Number(r.lastInsertRowid), subscribed: 0, user_edits: null };
+    }
+    // ed = set of fields the user changed manually; keep() returns the stored value for such fields instead of the feed value
+    const ed = parseEdits(row.user_edits);
+    const keep = (f, v) => (ed[f] ? row[f] : v);
+    const feedCats = Array.isArray(show.categories) ? show.categories : [];
+    // Subscription state: set to 1 when subscribing, otherwise leave unchanged
+    const sub = subscribe ? 1 : row.subscribed;
+    db.prepare(`UPDATE shows SET title=?, author=?, description=?, image_url=?, link=?, cats=?, language=?, copyright=?, is_video=?, subscribed=?,
+      added_at=CASE WHEN ?=1 AND subscribed=0 THEN ? ELSE added_at END, last_refresh=?, etag=?, last_modified=? WHERE id=?`)
+      .run(keep('title', DB.n(show.title)), keep('author', DB.n(show.author)), keep('description', DB.n(show.description)), DB.n(show.image), DB.n(show.link),
+        ed.cats ? row.cats : JSON.stringify(feedCats),
+        keep('language', show.language || ''), keep('copyright', show.copyright || ''),
+        show.isVideo, sub, sub, now, now, DB.n(meta.etag), DB.n(meta.lm), row.id);
+    // Remember the highest episode id so that newly inserted episodes can be recognised afterwards
+    const before = db.prepare('SELECT COALESCE(MAX(id),0) AS m FROM episodes').get().m;
+    const ins = db.prepare(`INSERT INTO episodes(show_id,guid,title,snippet,description,pub_date,duration,audio_url,mime,is_video,image_url,season,episode_no)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(show_id,guid) DO UPDATE SET title=excluded.title, snippet=excluded.snippet, description=excluded.description,
+        audio_url=excluded.audio_url, mime=excluded.mime, is_video=excluded.is_video,
+        duration=CASE WHEN excluded.duration>0 THEN excluded.duration ELSE duration END
+      WHERE title<>excluded.title OR audio_url<>excluded.audio_url OR description<>excluded.description`);
+    for (const e of episodes) {
+      ins.run(row.id, e.guid, e.title, e.snippet, e.description, e.pub, e.duration, e.url, DB.n(e.mime), e.isVideo, DB.n(e.image), DB.n(e.season), DB.n(e.episodeNo));
+    }
+    const newIds = db.prepare('SELECT id FROM episodes WHERE show_id=? AND id>?').all(row.id, before).map((r) => r.id);
+    return { showId: row.id, newIds };
+  });
+}
+
+// Helpers for manually edited podcast information
+// user_edits is a JSON object { field: true } of the fields changed by the user; on errors nothing counts as changed
+const parseEdits = (j) => { try { return JSON.parse(j) || {}; } catch { return {}; } };
+// Categories of a show as a list (JSON array stored in 'cats')
+const catsOf = (s) => { try { const a = JSON.parse(s.cats); return Array.isArray(a) ? a : []; } catch { return []; } };
+
+// Prevents the same podcast from being subscribed more than once (manually, via search or via OPML import)
+/* ---------- Duplicate detection ---------- */
+// Normalises a feed URL for comparison: no scheme, no leading "www.", no trailing slash, lower case.
+// The results are memoised because big OPML imports compare every entry with every subscribed show (the cache is simply emptied when it grows large).
+const normCache = new Map();
+const normUrl = (u) => {
+  const key = String(u);
+  let n = normCache.get(key);
+  if (n === undefined) {
+    try { const x = new URL(key.trim()); n = (x.hostname.replace(/^www\./i, '') + x.pathname.replace(/\/+$/, '') + x.search).toLowerCase(); }
+    catch { n = key.trim().toLowerCase(); }
+    if (normCache.size > 50000) normCache.clear();
+    normCache.set(key, n);
+  }
+  return n;
+};
+// Normalise title/author for comparison: lower case, collapse whitespace
+const normName = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+// Looks among the subscribed shows for one with the same (normalised) feed URL
+const findSubscribedByUrl = (url) => {
+  const n = normUrl(url);
+  return all('SELECT id, title, feed_url FROM shows WHERE subscribed=1').find((s) => normUrl(s.feed_url) === n) || null;
+};
+// The same podcast under another feed URL (e.g. a redirect through a feed service): same title + author
+const findSubscribedByName = (title, author, exceptId) => {
+  const t = normName(title); if (!t) return null;
+  return all('SELECT id, title, author FROM shows WHERE subscribed=1').find((s) => s.id !== exceptId && normName(s.title) === t && normName(s.author) === normName(author)) || null;
+};
+// Uniform result for 'already subscribed': the existing show is returned instead of creating a new one
+const dupResult = (s) => ({ duplicate: true, showId: s.id, title: s.title });
+
+// Loads a feed and stores it. opts.subscribe=true: also subscribe - duplicates are checked first
+// (once before fetching by URL, once after parsing also by title+author). Without subscribe only a preview show is created.
+async function loadFeed(feedUrl, opts = {}) {
+  feedUrl = feedUrl.trim();
+  // Only web addresses are allowed (a manipulated OPML file could otherwise smuggle in file:// URLs)
+  if (!/^https?:\/\//i.test(feedUrl)) throw new Error('Invalid feed URL');
+  if (opts.subscribe) { const d = findSubscribedByUrl(feedUrl); if (d) return dupResult(d); }
+  const meta = await fetchFeed(feedUrl);
+  const parsed = await parseInWorker(meta.text);
+  if (opts.subscribe) { // the check and the write follow each other synchronously -> no race during a parallel import
+    const d = findSubscribedByUrl(feedUrl) || findSubscribedByName(parsed.show.title, parsed.show.author, null);
+    if (d) return dupResult(d);
+  }
+  return applyFeed(feedUrl, parsed, meta, opts);
+}
+
+// Updates a show. Without 'force' the request is conditional (saves data). If 'Download new episodes automatically' is on,
+// up to 3 new episodes start downloading automatically.
+async function refreshShow(id, force) {
+  const s = db.prepare('SELECT * FROM shows WHERE id=?').get(id);
+  if (!s) return { newIds: [] };
+  const meta = await fetchFeed(s.feed_url, force ? {} : { etag: s.etag, lm: s.last_modified });
+  if (meta.notModified) {
+    db.prepare('UPDATE shows SET last_refresh=? WHERE id=?').run(Date.now(), id);
+    return { newIds: [] };
+  }
+  const parsed = await parseInWorker(meta.text);
+  const r = applyFeed(s.feed_url, parsed, meta);
+  if (s.subscribed && s.auto_download) r.newIds.slice(0, 3).forEach((eid) => dl.start(eid));
+  return r;
+}
+
+// Fetch at most 6 feeds at the same time
+const feedLimit = limiter(6);
+// Prevents two full updates from running at the same time
+let refreshing = false;
+// Updates all subscribed shows (the ones not updated for the longest time first) and reports progress to the UI.
+// The time is remembered so that the interval in autoRefreshTick counts correctly. Individual broken feeds do not abort anything.
+async function refreshAll(force = false) {
+  if (refreshing) return;
+  refreshing = true;
+  setSettings({ lastRefresh: Date.now() });
+  const ids = db.prepare('SELECT id FROM shows WHERE subscribed=1 ORDER BY last_refresh IS NOT NULL, last_refresh').all().map((r) => r.id);
+  let done = 0;
+  send('refresh:state', { running: true, done, total: ids.length });
+  await Promise.all(ids.map((id) => feedLimit(async () => {
+    try { await refreshShow(id, force); } catch (e) { /* individual feeds are allowed to fail */ }
+    send('refresh:state', { running: true, done: ++done, total: ids.length });
+  })));
+  refreshing = false;
+  send('refresh:state', { running: false, done, total: ids.length });
+  dataChanged();
+}
+
+// Cover images are downloaded once, resized to at most 480 px width and stored as JPEG in the data folder -
+// so even a very large number of podcasts stays smooth and saves memory.
+/* ---------- Artwork cache (resized, on disk) ---------- */
+// Load at most 4 images at the same time
+const artLimit = limiter(4);
+// Downloads already in progress (file -> promise) so that the same image is not loaded several times in parallel
+const artInflight = new Map();
+// Makes sure the cover 'url' exists as file 'file' in the cache (download, resize, store atomically via .tmp + rename).
+function ensureArt(url, file) {
+  if (artInflight.has(file)) return artInflight.get(file);
+  const p = artLimit(async () => {
+    const res = await fetchWithTimeout(url, { headers: { 'User-Agent': UA } }, 20000);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    let buf = Buffer.from(await res.arrayBuffer());
+    try {
+      const img = nativeImage.createFromBuffer(buf);
+      if (!img.isEmpty()) {
+        const { width } = img.getSize();
+        buf = (width > 480 ? img.resize({ width: 480, quality: 'good' }) : img).toJPEG(82);
+      }
+    } catch { /* the image cannot be decoded or resized: store the original data */ }
+    await fs.promises.writeFile(file + '.tmp', buf);
+    await fs.promises.rename(file + '.tmp', file);
+  }).finally(() => artInflight.delete(file));
+  artInflight.set(file, p);
+  return p;
+}
+
+// Download management: queue with adjustable parallelism, progress, cancel, delete
+/* ---------- Downloads ---------- */
+// Characters that must not appear in a folder name, taken together for all systems so that the folders look the same everywhere
+// and can be moved between systems:
+//   Windows: \ / : * ? " < > | and control characters (code 0-31)
+//   macOS:   / and : (the Finder shows ':' as '/'), Linux: only / and the NUL character - both are covered by the Windows list
+const BAD_FOLDER_CHARS = /[\\/:*?"<>|\u0000-\u001f]/;
+// Windows device names that cannot be used as folder names
+const RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+// Longest folder name in bytes (UTF-8). Linux, macOS and Windows allow 255 bytes/characters per name; this leaves room for the system
+// and for names with many multi-byte characters (e.g. Chinese or emoji).
+const MAX_FOLDER_BYTES = 200;
+// Turns a podcast name into the name of its download folder. Every character that is not allowed in a folder name is replaced by a
+// space - except that no double space is created: if the character stands next to a space, at the beginning or at the end of the
+// name, it is simply removed, and if that makes two spaces meet (one before and one after the removed character), one of them is dropped.
+// Other existing double spaces stay as they are. Further rules for all systems: leading dots (hidden folders on macOS/Linux, and the names
+// '.' and '..') and leading/trailing spaces and trailing dots (not allowed on Windows) are cut off, reserved Windows device names get an
+// underscore, the name is shortened to MAX_FOLDER_BYTES, and an empty result becomes 'Podcast'.
+// Examples: 'A: B' -> 'A B', 'A:B' -> 'A B', 'News?' -> 'News', 'Tales / Part 2' -> 'Tales Part 2', '.hidden' -> 'hidden'.
+function folderName(title) {
+  const name = String(title || '');
+  let out = '';
+  for (let i = 0; i < name.length; i++) {
+    const ch = name[i];
+    if (!BAD_FOLDER_CHARS.test(ch)) { out += ch; continue; }
+    const atEnd = i === name.length - 1, nextIsSpace = name[i + 1] === ' ';
+    const afterSpace = out === '' || out.endsWith(' ');
+    if (afterSpace || atEnd || nextIsSpace) {
+      if (afterSpace && nextIsSpace) i++; // the space after the removed character would be a second one: drop it
+      continue; // only remove the character
+    }
+    out += ' ';
+  }
+  out = out.replace(/^[. ]+/, '');
+  const chars = Array.from(out);
+  while (chars.length && Buffer.byteLength(chars.join('')) > MAX_FOLDER_BYTES) chars.pop();
+  out = chars.join('').replace(/[. ]+$/, '');
+  if (!out) out = 'Podcast';
+  if (RESERVED_NAMES.test(out)) out += '_';
+  return out;
+}
+// Removes a download folder if it is empty (a folder that still contains files is left alone); never touches the download root itself
+function removeIfEmpty(dir) {
+  if (path.resolve(dir) === path.resolve(dlDir()) || path.resolve(dir) === path.resolve(dirs.downloads)) return;
+  fs.promises.rmdir(dir).catch(() => { /* not empty or already gone */ });
+}
+// dl.active: running/waiting downloads (episode id -> state + AbortController for cancelling)
+// Files are stored in a sub folder per podcast: <download folder>/<podcast name>/<episode id>.<extension>
+const dl = {
+  limit: limiter(() => settings.dlParallel),
+  active: new Map(), // id -> {ac, received, total}
+  // Queue the download of an episode (ignores episodes that are already downloaded or in progress)
+  start(id) {
+    const ep = db.prepare('SELECT e.id, e.audio_url, e.dl_state, s.title AS show_title FROM episodes e JOIN shows s ON s.id = e.show_id WHERE e.id=?').get(id);
+    if (!ep || ep.dl_state === 'done' || this.active.has(id)) return;
+    const ac = new AbortController();
+    const st = { ac, received: 0, total: 0, state: 'queued' };
+    this.active.set(id, st);
+    db.prepare("UPDATE episodes SET dl_state='queued' WHERE id=?").run(id);
+    send('dl:state', { id, state: 'queued' });
+    dataChanged(); // lets the Downloads view (which lists running downloads too) pick the new entry up
+    this.limit(() => this.run(id, ep.audio_url, st, ep.show_title)).catch(() => {});
+  },
+  // Runs a download: streams the file through a counting stage (progress messages at most every 250 ms) into a .part file
+  // and renames it when done. The file goes into the podcast's own sub folder (see folderName). On error/cancel the partial file is deleted.
+  async run(id, url, st, showTitle) {
+    if (st.ac.signal.aborted) return this.finish(id, 'cancel');
+    st.state = 'downloading';
+    db.prepare("UPDATE episodes SET dl_state='downloading' WHERE id=?").run(id);
+    send('dl:state', { id, state: 'downloading', received: 0, total: 0 });
+    let part = null;
+    try {
+      const res = await net.fetch(url, { headers: { 'User-Agent': UA }, signal: st.ac.signal, redirect: 'follow' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      st.total = Number(res.headers.get('content-length')) || 0;
+      // Determine the file extension: from the URL, otherwise from the server's Content-Type
+      let ext = path.extname(new URL(res.url || url).pathname).toLowerCase();
+      if (!MIME[ext]) {
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        ext = ct.includes('mpeg') ? '.mp3' : ct.includes('mp4') ? (ct.startsWith('video') ? '.mp4' : '.m4a') : ct.includes('webm') ? '.webm' : ct.includes('ogg') ? '.ogg' : '.mp3';
+      }
+      const dir = path.join(dlDir(), folderName(showTitle));
+      await fs.promises.mkdir(dir, { recursive: true });
+      const final = path.join(dir, id + ext);
+      part = final + '.part';
+      let last = 0;
+      const counter = new Transform({
+        transform: (chunk, _e, cb) => {
+          st.received += chunk.length;
+          const t = Date.now();
+          if (t - last > 250) { last = t; send('dl:progress', { id, received: st.received, total: st.total }); }
+          cb(null, chunk);
+        },
+      });
+      await pipeline(Readable.fromWeb(res.body), counter, fs.createWriteStream(part), { signal: st.ac.signal });
+      await fs.promises.rename(part, final);
+      // An episode that was already played when it is downloaded is kept (dl_keep = 1): it must not vanish by the automatic deletion
+      db.prepare("UPDATE episodes SET dl_state='done', dl_path=?, dl_size=?, dl_at=?, dl_keep=CASE WHEN played=1 THEN 1 ELSE dl_keep END WHERE id=?").run(final, st.received, Date.now(), id);
+      this.finish(id, 'done');
+    } catch (e) {
+      if (part) fs.promises.unlink(part).catch(() => {}).then(() => removeIfEmpty(path.dirname(part)));
+      this.finish(id, st.ac.signal.aborted ? 'cancel' : 'error', String(e.message || e));
+    }
+  },
+  // Cleans up after a download ends, sets the state in the database and informs the UI
+  finish(id, result, error) {
+    this.active.delete(id);
+    if (result !== 'done') db.prepare('UPDATE episodes SET dl_state=NULL WHERE id=?').run(id);
+    send('dl:state', { id, state: result === 'done' ? 'done' : result === 'error' ? 'error' : null, error });
+    dataChanged();
+  },
+  // Cancel a running/waiting download
+  cancel(id) { const a = this.active.get(id); if (a) a.ac.abort(); },
+  // Delete the downloaded file and reset the download state of the episode
+  remove(id) {
+    const ep = db.prepare('SELECT dl_path FROM episodes WHERE id=?').get(id);
+    if (ep && ep.dl_path) fs.promises.unlink(ep.dl_path).then(() => removeIfEmpty(path.dirname(ep.dl_path))).catch(() => {});
+    db.prepare('UPDATE episodes SET dl_state=NULL, dl_path=NULL, dl_size=NULL, dl_at=NULL, dl_keep=0 WHERE id=?').run(id);
+    send('dl:state', { id, state: null });
+    dataChanged();
+  },
+};
+
+// Deletes the download of an episode that has been played - but only if the setting 'delete after playing' is on, the episode is
+// downloaded and the user did not mark it to be kept (dl_keep).
+function autoDeleteAfterPlay(id) {
+  if (!settings.autoDeleteDl) return;
+  const ep = db.prepare('SELECT dl_state, dl_keep FROM episodes WHERE id=?').get(id);
+  if (ep && ep.dl_state === 'done' && !ep.dl_keep) dl.remove(id);
+}
+
+// Search and charts via the public iTunes Search API (no sign-in needed)
+/* ---------- Discover (iTunes Search API) ---------- */
+// Top-level podcast categories (genre ids of the Apple directory) that the charts can be restricted to
+const GENRE_IDS = [1301, 1321, 1303, 1304, 1483, 1511, 1487, 1512, 1305, 1502, 1310, 1489, 1314, 1533, 1324, 1545, 1318, 1488, 1309];
+// Converts an iTunes record into the internal format { id, title, author, image, feedUrl, genreIds, episodes, released }
+// (genreIds = categories incl. sub categories, episodes = number of episodes, released = date of the newest episode in ms)
+function mapITunes(r) {
+  return { id: r.collectionId, title: r.collectionName || r.trackName, author: r.artistName, image: r.artworkUrl600 || r.artworkUrl100, feedUrl: r.feedUrl,
+    genreIds: (r.genreIds || []).map(Number), episodes: r.trackCount || 0, released: r.releaseDate ? Date.parse(r.releaseDate) || 0 : 0 };
+}
+// Country code of the system (for country-specific charts/search), default 'de'
+const country = () => (app.getLocaleCountryCode() || 'DE').toLowerCase();
+// Validates a country code received from the UI (two letters), otherwise the system country is used
+const validCountry = (c) => (/^[a-z]{2}$/i.test(String(c || '')) ? String(c).toLowerCase() : country());
+// Cache of the charts per country and category (valid for 1 hour): key 'country|genre' -> { t, v }
+const topCache = new Map();
+// Loads the top 200 podcasts of a country (optionally of one category) and resolves their feed URLs and details via iTunes lookup
+// (100 ids per request). The order of the chart is kept.
+async function topCharts(c, genre) {
+  const key = c + '|' + genre;
+  const hit = topCache.get(key);
+  if (hit && Date.now() - hit.t < 3600e3) return hit.v;
+  const a = await fetchWithTimeout(`https://itunes.apple.com/${c}/rss/toppodcasts/limit=200${genre ? '/genre=' + genre : ''}/json`, {}, 20000);
+  if (!a.ok) throw new Error('Charts unavailable');
+  let entries = (await a.json()).feed.entry || [];
+  if (!Array.isArray(entries)) entries = [entries];
+  const ids = entries.map((e) => e.id && e.id.attributes && e.id.attributes['im:id']).filter(Boolean);
+  const chunks = [];
+  for (let i = 0; i < ids.length; i += 100) chunks.push(ids.slice(i, i + 100));
+  const found = await Promise.all(chunks.map(async (ch) => {
+    const r = await fetchWithTimeout(`https://itunes.apple.com/lookup?id=${ch.join(',')}&country=${c}`, {}, 20000);
+    if (!r.ok) throw new Error('Charts unavailable');
+    return (await r.json()).results;
+  }));
+  const byId = new Map(found.flat().map((r) => [String(r.collectionId), r]));
+  const v = ids.map((i) => byId.get(String(i))).filter((r) => r && r.feedUrl).map(mapITunes);
+  topCache.set(key, { t: Date.now(), v });
+  return v;
+}
+// Prepares a result list for the UI: removes the podcasts the user does not want to be suggested any more, adds the rank (position in
+// the list) and showId = id of the subscribed show with the same feed address (null if not subscribed)
+function visibleResults(list) {
+  const blocked = new Set(all('SELECT feed_url_norm FROM discover_blocked').map((r) => r.feed_url_norm));
+  const subs = new Map(all('SELECT id, feed_url FROM shows WHERE subscribed=1').map((s) => [normUrl(s.feed_url), s.id]));
+  return list.filter((r) => !blocked.has(normUrl(r.feedUrl))).map((r, i) => ({ ...r, rank: i, showId: subs.get(normUrl(r.feedUrl)) || null }));
+}
+
+// IPC: answers to requests from the UI (ipcMain.handle). Each function corresponds to an entry in preload.js.
+/* ---------- IPC ---------- */
+// Registers a request handler. If the database is already closed (e.g. while quitting), null is returned instead of an error.
+const handle = (ch, fn) => ipcMain.handle(ch, async (_e, ...a) => (db ? fn(...a) : null));
+// Shorthands for database queries: get = one row, all = all rows, run = execute (INSERT/UPDATE/DELETE)
+const get = (sql, ...p) => db.prepare(sql).get(...p);
+const all = (sql, ...p) => db.prepare(sql).all(...p);
+const run = (sql, ...p) => db.prepare(sql).run(...p);
+
+/* ---------- OPML: import and export ---------- */
+
+// Selection filter shared by OPML export and import. filter = null means "everything"; otherwise
+// { langs: [language codes], cats: [category names] } where '' stands for "unknown" (no language / no category).
+// A podcast passes if its language is selected AND at least one of its categories is selected.
+// A podcast without categories counts as category '' (unknown). The UI has the same logic (passesFilter in app.js).
+function passesFilter(language, cats, filter) {
+  if (!filter) return true;
+  if (!filter.langs.includes(language || '')) return false;
+  const list = cats && cats.length ? cats : [''];
+  return list.some((c) => filter.cats.includes(c));
+}
+
+// Validates a filter received from the UI: null stays null, otherwise both lists are turned into arrays of strings.
+function normalizeFilter(f) {
+  if (!f) return null;
+  const list = (a) => (Array.isArray(a) ? a.map(String) : []);
+  return { langs: list(f.langs), cats: list(f.cats) };
+}
+
+// Returns the subscribed shows that match the export filter (see passesFilter), sorted by title.
+function exportableShows(filter) {
+  const f = normalizeFilter(filter);
+  return all('SELECT title, feed_url, language, cats FROM shows WHERE subscribed=1 ORDER BY title COLLATE NOCASE')
+    .filter((s) => passesFilter(s.language, catsOf(s), f));
+}
+
+// The OPML import runs in three steps so that the user can choose what to import:
+//   1. opml:pick     - choose the file and read its feed list (no network access yet)
+//   2. opml:analyze  - download every feed once to learn its language and categories (progress is reported to the UI);
+//                      opml:retry repeats this for the feeds that failed (on request of the user)
+//   3. opml:run      - subscribe to the feeds that match the user's selection
+// importSession keeps the state between the steps (one import at a time):
+//   { total, entries: [{url, title}] (unique), fileDups, cancelled, items: [analysed new feeds], dup, fail, failed: [{url, title}] (the ones counted in fail) }
+let importSession = null;
+
+// Step 2 of the import, for one feed 'o' = { url, title }: loads it and either counts it as already subscribed (session.dup) or adds it to
+// session.items; throws if the feed cannot be loaded (e.permanent is set if retrying is pointless). Duplicates are detected on three levels
+// so that nothing is subscribed twice:
+//   1. the same feed address several times in the file is processed only once (counted as "already subscribed"),
+//   2. feeds whose address is already subscribed are skipped without any download,
+//   3. after parsing, a feed whose title + author match a subscribed show (same podcast under another URL) is skipped as well.
+// Feeds that are new end up in session.items together with their language and categories (analyzeEntries calls this for many feeds).
+// Feeds that could not be loaded get a second pass after the first one (temporary problems such as timeouts, rate limits or a
+// busy server often disappear on a second try); only the ones that fail again are reported in session.failed (and counted in session.fail)
+// so that the UI can show their names. Addresses that are not http(s) URLs are never retried because they cannot work.
+// At most 6 feeds are loaded at the same time (feedLimit) so that big files do not overload the network.
+async function analyzeOne(session, o) {
+  const url = o.url.trim();
+  if (!/^https?:\/\//i.test(url)) { const e = new Error('Invalid feed URL'); e.permanent = true; throw e; } // only web addresses (no file:// etc.)
+  if (findSubscribedByUrl(url)) { session.dup++; return; }
+  const parsed = await parseInWorker((await fetchFeed(url)).text);
+  const s = parsed.show;
+  if (findSubscribedByUrl(url) || findSubscribedByName(s.title, s.author, null)) session.dup++;
+  else session.items.push({ url, title: s.title || o.title, language: s.language || '', cats: s.categories || [] });
+}
+// Analyses the given entries and stores the result in the session: new feeds are appended to session.items,
+// duplicates are counted in session.dup, and session.failed / session.fail are replaced by the entries that still cannot be loaded.
+// secondPass: true = failed feeds get a second pass (see above, used for the whole file), false = a single pass only
+// (used for the "check again" link of the selection dialog: one click = one attempt).
+async function analyzeEntries(session, entries, secondPass) {
+  // Runs one pass over a list of entries and returns the ones that failed (with a flag whether a retry makes sense)
+  const pass = async (list, retry) => {
+    let done = 0;
+    const failed = [];
+    await Promise.all(list.map((o) => feedLimit(async () => {
+      if (session.cancelled) return;
+      try { await analyzeOne(session, o); } catch (e) { failed.push({ o, permanent: !!e.permanent }); }
+      send('opml:progress', { done: ++done, total: list.length, retry });
+    })));
+    return failed;
+  };
+  const failed1 = await pass(entries, false);
+  // Second pass: only the feeds that failed for a reason that might be temporary
+  const again = failed1.filter((f) => !f.permanent).map((f) => f.o);
+  const failed2 = !secondPass || session.cancelled || !again.length ? [] : await pass(again, true);
+  // Without the second pass the feeds of the first pass that failed (for any reason) are the final failures
+  const finalFailed = secondPass ? [...failed1.filter((f) => f.permanent), ...failed2] : failed1;
+  session.failed = finalFailed.map((f) => ({ url: f.o.url, title: f.o.title || f.o.url }));
+  session.fail = session.failed.length;
+}
+// Step 2 for the whole file: starts from empty results (the file's own duplicates are already counted as "already subscribed")
+async function analyzeImport(session) {
+  session.items = [];
+  session.dup = session.fileDups;
+  await analyzeEntries(session, session.entries, true);
+}
+
+// Registers all IPC handlers (once at startup)
+function registerIpc() {
+  // Subscribed shows for the overview - including the number of new unplayed episodes (since 14 days before subscribing) and the date of the newest episode
+  handle('shows:list', () => all(`SELECT s.id, s.feed_url, s.title, s.author, s.image_url, s.is_video, s.auto_download, s.language, s.cats, s.last_refresh,
+      (SELECT COUNT(*) FROM episodes e WHERE e.show_id=s.id AND e.played=0 AND e.pub_date > s.added_at - 1209600000) AS unplayed,
+      (SELECT MAX(pub_date) FROM episodes e WHERE e.show_id=s.id) AS latest
+    FROM shows s WHERE s.subscribed=1 ORDER BY latest DESC`));
+  // One show with its episode count (detail page)
+  handle('shows:get', (id) => get('SELECT s.*, (SELECT COUNT(*) FROM episodes WHERE show_id=s.id) AS ep_count FROM shows s WHERE id=?', id));
+  // Preview of a show by feed URL (without subscribing); if it is already subscribed, the existing one is opened
+  handle('shows:preview', async (feedUrl) => {
+    const d = findSubscribedByUrl(feedUrl); if (d) return d.id; // already subscribed -> open the existing show
+    return (await loadFeed(feedUrl, {})).showId;
+  });
+  // Subscribes by feed URL; reports duplicate=true if the podcast is already subscribed (then nothing is added)
+  handle('shows:subscribe', async (feedUrl) => {
+    const r = await loadFeed(feedUrl, { subscribe: true });
+    if (!r.duplicate) dataChanged();
+    return { showId: r.showId, duplicate: !!r.duplicate, title: r.title || null };
+  });
+  // Subscribes an already loaded preview show ('Subscribe' button); also checks for duplicates
+  handle('shows:subscribeId', (id) => {
+    const s = get('SELECT id, title, author, subscribed FROM shows WHERE id=?', id);
+    if (!s) return { duplicate: false };
+    if (s.subscribed) return { duplicate: true, showId: s.id, title: s.title };
+    const d = findSubscribedByName(s.title, s.author, s.id);
+    if (d) return { duplicate: true, showId: d.id, title: d.title };
+    run('UPDATE shows SET subscribed=1, added_at=? WHERE id=?', Date.now(), id); dataChanged();
+    return { duplicate: false, showId: id };
+  });
+  // Unsubscribes from a show (episodes with a playback position are kept); auto-download is switched off
+  handle('shows:unsubscribe', (id) => { run('UPDATE shows SET subscribed=0, auto_download=0 WHERE id=?', id); dataChanged(); });
+  // Switches 'Download new episodes automatically' on/off for a show
+  handle('shows:setAuto', (id, on) => { run('UPDATE shows SET auto_download=? WHERE id=?', on ? 1 : 0, id); });
+  // Updates a single show (id) or all of them (id = null) without a conditional request
+  handle('shows:refresh', async (id) => { if (id) { await refreshShow(id, true); dataChanged(); } else await refreshAll(true); });
+  // Id of the newest episode of a show (for the context menu 'Play/Download latest episode')
+  handle('shows:latestEp', (id) => { const r = get('SELECT id FROM episodes WHERE show_id=? ORDER BY pub_date DESC, id DESC LIMIT 1', id); return r ? r.id : null; });
+  // All details for the podcast info window, including episode count, unplayed episodes, date of the newest episode and whether manual changes exist
+  handle('shows:info', (id) => {
+    const s = get('SELECT * FROM shows WHERE id=?', id); if (!s) return null;
+    const c = get('SELECT COUNT(*) AS n, SUM(played=0) AS u, MAX(pub_date) AS latest FROM episodes WHERE show_id=?', id);
+    return { id: s.id, title: s.title, author: s.author || '', description: s.description || '', copyright: s.copyright || '', feed_url: s.feed_url, image_url: s.image_url,
+      language: s.language || '', cats: catsOf(s), auto_download: s.auto_download, added_at: s.added_at, last_refresh: s.last_refresh, edited: Object.keys(parseEdits(s.user_edits)).length > 0, ep_count: c.n, unplayed: c.u || 0, latest: c.latest || 0 };
+  });
+  // Discard manual changes: reload the feed and take over its values (if that fails, nothing is changed)
+  handle('shows:resetInfo', async (id) => {
+    const s = get('SELECT feed_url FROM shows WHERE id=?', id); if (!s) return false;
+    const meta = await fetchFeed(s.feed_url);
+    const parsed = await parseInWorker(meta.text);
+    run('UPDATE shows SET user_edits=NULL WHERE id=?', id);
+    applyFeed(s.feed_url, parsed, meta);
+    dataChanged();
+    return true;
+  });
+  // Saves information edited by the user (name, publisher, description, copyright, language, categories, auto-download).
+  // Deviations from the feed are marked in user_edits so that later feed updates do not overwrite them.
+  // Clearing a field gives the value back to the feed.
+  handle('shows:update', (id, p) => {
+    const s = get('SELECT * FROM shows WHERE id=?', id); if (!s || !p) return false;
+    const ed = parseEdits(s.user_edits), set = {};
+    for (const f of ['title', 'author', 'description', 'copyright', 'language']) {
+      if (typeof p[f] !== 'string') continue;
+      let v = p[f].trim().slice(0, f === 'description' ? 8000 : 500);
+      if (f === 'language') v = v.toLowerCase().split(/[-_]/)[0].slice(0, 8);
+      if (f === 'title' && !v) continue;
+      if (v === '') delete ed[f]; else if (v !== (s[f] || '')) ed[f] = true;
+      set[f] = v;
+    }
+    if (Array.isArray(p.cats)) {
+      const cats = [...new Set(p.cats.map((c) => String(c).trim().slice(0, 100)).filter(Boolean))].slice(0, 20);
+      if (!cats.length) delete ed.cats; else if (JSON.stringify(cats) !== JSON.stringify(catsOf(s))) ed.cats = true;
+      set.cats = JSON.stringify(cats);
+    }
+    if (typeof p.auto_download === 'boolean') set.auto_download = p.auto_download ? 1 : 0;
+    set.user_edits = JSON.stringify(ed);
+    const cols = Object.keys(set);
+    run(`UPDATE shows SET ${cols.map((c) => c + '=?').join(', ')} WHERE id=?`, ...cols.map((c) => set[c]), id);
+    dataChanged();
+    return true;
+  });
+
+  // Listening statistics: per day and episode the listened time (seconds) is stored (table listen_log)
+  // Date as local day 'YYYY-MM-DD' (sortable as text)
+  const dayStr = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  // Adds listened seconds to the episode of today (only if statistics are enabled; single reports are capped at 15 minutes)
+  handle('stats:add', (epId, seconds) => {
+    if (!settings.stats || !Number.isFinite(seconds) || seconds <= 0) return;
+    const e = get('SELECT e.id, e.show_id, s.title FROM episodes e JOIN shows s ON s.id=e.show_id WHERE e.id=?', epId); if (!e) return;
+    run(`INSERT INTO listen_log(day, episode_id, show_id, show_title, seconds) VALUES(?,?,?,?,?)
+      ON CONFLICT(day, episode_id) DO UPDATE SET seconds = seconds + excluded.seconds`, dayStr(new Date()), e.id, e.show_id, e.title, Math.min(seconds, 900));
+  });
+  // Length of the selectable periods in days (all = since the beginning)
+  const PERIOD_DAYS = { '7d': 7, '14d': 14, '1m': 30, '6m': 182, '1y': 365, all: 0 };
+  // Computes the statistics for a period: total time, average per day, episodes/podcasts heard, top 5 podcasts and top 5 categories.
+  // An episode counts as heard after 5 minutes of listening; episodes shorter than 15 minutes after one third of their length.
+  // The listening time of a category is the sum of the listening times of its podcasts (several categories: each counts fully).
+  handle('stats:get', (period) => {
+    const n = PERIOD_DAYS[period] ?? 7;
+    const today = new Date();
+    const from = n ? dayStr(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (n - 1))) : '0000-00-00';
+    const total = get('SELECT COALESCE(SUM(seconds),0) AS s, MIN(day) AS first FROM listen_log WHERE day >= ?', from);
+    let days = n;
+    if (!n) { const f = total.first ? new Date(total.first + 'T00:00:00') : today; days = Math.max(1, Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()) - f) / 864e5) + 1); }
+    const q = get(`SELECT COUNT(*) AS eps, COUNT(DISTINCT show_id) AS pods FROM (SELECT l.episode_id, l.show_id FROM listen_log l LEFT JOIN episodes e ON e.id = l.episode_id
+      WHERE l.day >= ? GROUP BY l.episode_id HAVING SUM(l.seconds) >= CASE WHEN e.duration > 0 AND e.duration < 900 THEN e.duration / 3.0 ELSE 300 END)`, from);
+    const byShow = all(`SELECT l.show_id AS id, MAX(l.show_title) AS st, SUM(l.seconds) AS secs, s.title, s.cats
+      FROM listen_log l LEFT JOIN shows s ON s.id = l.show_id WHERE l.day >= ? GROUP BY l.show_id ORDER BY secs DESC`, from);
+    const cat = new Map();
+    for (const r of byShow) for (const c of (r.title ? catsOf(r) : [])) cat.set(c, (cat.get(c) || 0) + r.secs);
+    return { seconds: total.s, days, avg: total.s / days, episodes: q.eps, podcasts: q.pods,
+      topShows: byShow.slice(0, 5).map((r) => ({ id: r.id, title: r.title || r.st || '?', seconds: r.secs })),
+      topCats: [...cat].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name, seconds]) => ({ name, seconds })) };
+  });
+  // Mark all episodes of a show as played
+  // (with the setting 'delete after playing' the downloads of these episodes are deleted too, except the ones marked to be kept)
+  handle('shows:markAllPlayed', (id) => {
+    run('UPDATE episodes SET played=1, position=0 WHERE show_id=?', id);
+    all("SELECT id FROM episodes WHERE show_id=? AND dl_state='done'", id).forEach((r) => autoDeleteAfterPlay(r.id));
+    dataChanged();
+  });
+
+  // Podcast search (iTunes Search API, at most 200 results). opts = { country }
+  handle('search:query', async (term, opts) => {
+    const r = await fetchWithTimeout(`https://itunes.apple.com/search?media=podcast&entity=podcast&limit=200&country=${validCountry(opts && opts.country)}&term=${encodeURIComponent(String(term))}`, {}, 20000);
+    if (!r.ok) throw new Error('Search unavailable');
+    return visibleResults((await r.json()).results.filter((x) => x.feedUrl).map(mapITunes));
+  });
+  // Top charts (see topCharts). opts = { country, genre } (genre 0 = all categories)
+  handle('search:top', async (opts) => {
+    const o = opts || {};
+    return visibleResults(await topCharts(validCountry(o.country), GENRE_IDS.includes(Number(o.genre)) ? Number(o.genre) : 0));
+  });
+  // Podcasts the user does not want to be suggested any more: block one, count them, reset the list
+  handle('discover:block', (feedUrl, title) => { run('INSERT OR REPLACE INTO discover_blocked(feed_url_norm, title, blocked_at) VALUES(?,?,?)', normUrl(feedUrl), String(title || '').slice(0, 300), Date.now()); });
+  handle('discover:blockedCount', () => get('SELECT COUNT(*) AS n FROM discover_blocked').n);
+  handle('discover:unblockAll', () => { run('DELETE FROM discover_blocked'); });
+
+  // Episode lists: count and (paginated) sections for the UI's virtual list; 'sc' describes the view (see scope() in db.js)
+  handle('eps:count', (sc) => DB.count(db, sc));
+  handle('eps:range', (sc, off, lim) => DB.range(db, sc, off, lim));
+  // One episode with details of its show
+  handle('eps:get', (id) => get(`SELECT e.*, s.title AS show_title, s.image_url AS show_image, s.author AS show_author
+    FROM episodes e JOIN shows s ON s.id=e.show_id WHERE e.id=?`, id));
+  // Saves the playback position; 'played' marks the episode as finished (position back to 0). Also remembers the duration if the feed did not provide one.
+  handle('eps:progress', (id, pos, dur, played) => {
+    if (played) run('UPDATE episodes SET played=1, position=0, last_played=? WHERE id=?', Date.now(), id);
+    else run('UPDATE episodes SET position=?, duration=CASE WHEN duration=0 AND ?>0 THEN ? ELSE duration END, played=0, last_played=? WHERE id=?', pos, Math.round(dur) || 0, Math.round(dur) || 0, Date.now(), id);
+  });
+  // Manually mark an episode as played/unplayed
+  // (marking an episode as played also deletes its download if the setting 'delete after playing' is on and it is not marked to be kept)
+  handle('eps:setPlayed', (id, on) => { run('UPDATE episodes SET played=?, position=0 WHERE id=?', on ? 1 : 0, id); if (on) autoDeleteAfterPlay(id); dataChanged(); });
+  // Mark a download to be kept permanently (never deleted automatically) or remove the mark
+  handle('eps:setKeep', (id, on) => { run('UPDATE episodes SET dl_keep=? WHERE id=?', on ? 1 : 0, id); dataChanged(); });
+  // Save / unsave an episode
+  handle('eps:setSaved', (id, on) => { run('UPDATE episodes SET saved=?, saved_at=? WHERE id=?', on ? 1 : 0, on ? Date.now() : null, id); dataChanged(); });
+
+  // Queue ('Up next'): ids, add (front or back), remove, clear and take the next episode.
+  // The order is stored in the column 'ord'; inserting at the front = smallest value minus 1.
+  handle('queue:ids', () => all('SELECT episode_id FROM queue ORDER BY ord').map((r) => r.episode_id));
+  handle('queue:add', (id, next) => {
+    const o = get(`SELECT ${next ? 'COALESCE(MIN(ord),1)-1' : 'COALESCE(MAX(ord),0)+1'} AS o FROM queue`).o;
+    run('INSERT OR REPLACE INTO queue(ord, episode_id) VALUES(?,?)', o, id); dataChanged();
+  });
+  handle('queue:remove', (id) => { run('DELETE FROM queue WHERE episode_id=?', id); dataChanged(); });
+  handle('queue:clear', () => { run('DELETE FROM queue'); dataChanged(); });
+  handle('queue:pop', () => {
+    const r = get('SELECT ord, episode_id FROM queue ORDER BY ord LIMIT 1');
+    if (!r) return null; run('DELETE FROM queue WHERE ord=?', r.ord); dataChanged(); return r.episode_id;
+  });
+
+  // Downloads: start, cancel, delete, query running ones, open folder in the file manager, storage usage
+  handle('dl:start', (id) => dl.start(id));
+  handle('dl:cancel', (id) => dl.cancel(id));
+  handle('dl:remove', (id) => dl.remove(id));
+  handle('dl:active', () => [...dl.active].map(([id, s]) => ({ id, state: s.state, received: s.received, total: s.total })));
+  handle('dl:openFolder', () => shell.openPath(dlDir()));
+  // Podcasts that have downloaded or running downloads (choices of the filter in the 'Downloads' view)
+  handle('dl:shows', () => all("SELECT DISTINCT s.id, s.title, s.language, s.cats FROM episodes e JOIN shows s ON s.id = e.show_id WHERE e.dl_state IS NOT NULL ORDER BY s.title COLLATE NOCASE"));
+  // How many of the downloads (including running ones) are played / unplayed - the played filter is only offered if both exist
+  handle('dl:playedCounts', () => get('SELECT COALESCE(SUM(played=1),0) AS played, COALESCE(SUM(played=0),0) AS unplayed FROM episodes WHERE dl_state IS NOT NULL'));
+  // The UI reports that an episode was played to the end: with the setting 'delete after playing' its download is removed
+  handle('dl:afterPlayed', (id) => autoDeleteAfterPlay(id));
+  handle('dl:usage', () => get("SELECT COUNT(*) AS n, COALESCE(SUM(dl_size),0) AS bytes FROM episodes WHERE dl_state='done'"));
+
+  // OPML import, step 1: choose a file and read its feed list. Returns null if the dialog was cancelled,
+  // { error: true } if the file is not valid OPML, otherwise { total, unique } (entries in the file / distinct feed addresses).
+  handle('opml:pick', async () => {
+    const r = await dialog.showOpenDialog(win, { filters: [{ name: 'OPML', extensions: ['opml', 'xml'] }], properties: ['openFile'] });
+    if (r.canceled) return null;
+    // A session that is still around (e.g. its dialog was closed with Escape) is abandoned so that its analysis stops
+    if (importSession) importSession.cancelled = true;
+    let list;
+    try { list = await parseInWorker(await fs.promises.readFile(r.filePaths[0], 'utf8'), true); } catch { return { error: true }; }
+    // The same address (after normalisation) several times in the file is only kept once
+    const seen = new Set(), entries = [];
+    for (const o of list) { const key = normUrl(o.url); if (!seen.has(key)) { seen.add(key); entries.push(o); } }
+    importSession = { total: list.length, entries, fileDups: list.length - entries.length, cancelled: false, items: [], dup: 0, fail: 0, failed: [] };
+    return { total: list.length, unique: entries.length };
+  });
+  // OPML import, step 2: analyse the feeds (see analyzeImport). Returns { total, dup, fail, failed, items } or { cancelled: true }.
+  handle('opml:analyze', async () => {
+    const s = importSession; if (!s) return null;
+    await analyzeImport(s);
+    if (s.cancelled) { importSession = null; return { cancelled: true }; }
+    return { total: s.total, dup: s.dup, fail: s.fail, failed: s.failed, items: s.items };
+  });
+  // "Check again" link of the selection dialog: loads the feeds that failed before once more (a single pass per click). Podcasts that work now
+  // are added to the session's items, the lists and counters are updated. Returns the same shape as opml:analyze.
+  handle('opml:retry', async () => {
+    const s = importSession; if (!s) return null;
+    const entries = s.failed.map((f) => ({ url: f.url, title: f.title }));
+    await analyzeEntries(s, entries, false);
+    if (s.cancelled) { importSession = null; return { cancelled: true }; }
+    return { total: s.total, dup: s.dup, fail: s.fail, failed: s.failed, items: s.items };
+  });
+  // Abort the import (while analysing or when the selection dialog is closed)
+  handle('opml:cancel', () => { if (importSession) importSession.cancelled = true; importSession = null; });
+  // OPML import, step 3: subscribe to the analysed feeds that match the filter (null = all).
+  // The feeds are downloaded again here instead of keeping every parsed feed in memory after the analysis (big files would need a lot of memory);
+  // loadFeed repeats the duplicate check right before subscribing. Returns the counters for the result message.
+  handle('opml:run', async (filter) => {
+    const s = importSession; if (!s) return null;
+    importSession = null;
+    const f = normalizeFilter(filter);
+    const chosen = s.items.filter((i) => passesFilter(i.language, i.cats, f));
+    let ok = 0, dup = s.dup, fail = s.fail;
+    let done = 0;
+    // The UI shows a "still importing" hint with this progress until the new shows are visible in the overview.
+    // A feed that fails here (it worked during the analysis) gets one more try before it is counted as failed.
+    await Promise.all(chosen.map((i) => feedLimit(async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try { const r = await loadFeed(i.url, { subscribe: true }); r.duplicate ? dup++ : ok++; break; } catch { if (attempt) fail++; }
+      }
+      send('opml:progress', { done: ++done, total: chosen.length, run: true });
+    })));
+    dataChanged();
+    return { ok, dup, fail, skipped: s.items.length - chosen.length, total: s.total };
+  });
+  // OPML export: write the subscriptions that match the filter (null = all) to an OPML file.
+  // Returns the number of exported podcasts, 0 if nothing matched, null if the save dialog was cancelled.
+  handle('opml:export', async (filter) => {
+    const rows = exportableShows(filter);
+    if (!rows.length) return 0;
+    const r = await dialog.showSaveDialog(win, { defaultPath: 'Podiverse-subscriptions.opml', filters: [{ name: 'OPML', extensions: ['opml'] }] });
+    if (r.canceled) return null;
+    // Escape XML special characters in attribute values
+    const esc = (s) => String(s || '').replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+    const lines = rows.map((s) => `    <outline type="rss" text="${esc(s.title)}" title="${esc(s.title)}" xmlUrl="${esc(s.feed_url)}"/>`);
+    await fs.promises.writeFile(r.filePath, `<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0">\n  <head><title>Podiverse subscriptions</title></head>\n  <body>\n${lines.join('\n')}\n  </body>\n</opml>\n`);
+    return rows.length;
+  });
+  // Set the window title (shows 'Podcast - Episode' during playback)
+  ipcMain.handle('title:set', (_e, s) => { if (win && !win.isDestroyed()) win.setTitle(String(s || 'Podiverse').slice(0, 300)); });
+  // Read/change settings. After a change the color scheme and download parallelism are applied immediately.
+  ipcMain.handle('settings:get', () => publicSettings());
+  ipcMain.handle('settings:set', (_e, p) => { setSettings(p || {}); applyTheme(); dl.limit.pump(); return publicSettings(); });
+  // Choose the download folder via the system dialog; the folder must be writable
+  ipcMain.handle('settings:pickDir', async (_e, title) => {
+    const r = await dialog.showOpenDialog(win, { title: String(title || ''), defaultPath: dlDir(), properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return { canceled: true };
+    const d = r.filePaths[0];
+    try { fs.mkdirSync(d, { recursive: true }); fs.accessSync(d, fs.constants.W_OK); } catch { return { error: true }; }
+    setSettings({ downloadDir: d });
+    return { settings: publicSettings() };
+  });
+  // Open links in the default browser - http(s) only, no other schemes
+  handle('open:external', (url) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); });
+}
+
+// Main window
+/* ---------- Window ---------- */
+// Creates the main window. Security: contextIsolation + sandbox, no Node in the UI; navigation and new windows
+// are blocked (external links open in the browser). The window is shown only once it has been painted.
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1280, height: 820, minWidth: 900, minHeight: 600,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff', title: 'Podiverse', show: false, autoHideMenuBar: true,
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, autoplayPolicy: 'no-user-gesture-required' },
+  });
+  win.once('ready-to-show', () => win.show());
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  win.on('closed', () => { win = null; });
+}
+
+// Startup: create folders, load settings and database, clean up, register protocols and IPC, open the window
+app.whenReady().then(async () => {
+  if (!gotLock) return; // second instance: it is quitting, do not touch the database of the first one
+  dirs = { downloads: path.join(app.getPath('userData'), 'Downloads'), art: path.join(app.getPath('userData'), 'ArtCache') };
+  for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
+  loadSettings(); applyTheme();
+  // Open (or create) the database inside the data folder
+  db = DB.open(path.join(app.getPath('userData'), 'podiverse.db'));
+
+  // Clean-up: delete leftover partial downloads (.part), reset stuck download states and
+  // remove long-unused preview shows (not subscribed, without saved/played/downloaded episodes)
+  // (the files are inside the podcast sub folders, so every sub folder is searched as well)
+  for (const d of [dirs.downloads, settings.downloadDir]) {
+    if (!d) continue;
+    try {
+      for (const f of fs.readdirSync(d, { withFileTypes: true })) {
+        if (f.isDirectory()) { for (const g of fs.readdirSync(path.join(d, f.name))) if (g.endsWith('.part')) fs.unlinkSync(path.join(d, f.name, g)); }
+        else if (f.name.endsWith('.part')) fs.unlinkSync(path.join(d, f.name));
+      }
+    } catch { /* folder missing */ }
+  }
+  run("UPDATE episodes SET dl_state=NULL WHERE dl_state IN ('queued','downloading')");
+  run(`DELETE FROM shows WHERE subscribed=0 AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.show_id=shows.id AND
+       (e.saved=1 OR e.dl_state IS NOT NULL OR e.position>0 OR e.played=1 OR e.id IN (SELECT episode_id FROM queue)))
+       AND last_refresh < ?`, Date.now() - 3600e3);
+
+  // podiverse-media://f/<episode id>: serves the downloaded file of the episode (the path comes from the database, never from the URL)
+  protocol.handle('podiverse-media', async (req) => {
+    const id = Number(new URL(req.url).pathname.replace(/\D/g, ''));
+    const ep = get('SELECT dl_path FROM episodes WHERE id=?', id);
+    if (!ep || !ep.dl_path || !fs.existsSync(ep.dl_path)) return new Response(null, { status: 404 });
+    return serveFile(ep.dl_path, req, MIME[path.extname(ep.dl_path).toLowerCase()] || 'application/octet-stream');
+  });
+  // podiverse-art://a/?u=<image URL>: serves the cached cover (loaded and resized on demand; only http/https allowed)
+  protocol.handle('podiverse-art', async (req) => {
+    const u = new URL(req.url).searchParams.get('u');
+    if (!u || !/^https?:\/\//i.test(u)) return new Response(null, { status: 400 });
+    const file = path.join(dirs.art, sha1(u) + '.jpg');
+    try {
+      if (!fs.existsSync(file)) await ensureArt(u, file);
+      return await serveFile(file, req, 'image/jpeg', 'public, max-age=31536000, immutable');
+    } catch { return new Response(null, { status: 404 }); }
+  });
+
+  registerIpc();
+  // On macOS a standard menu (needed for copy/paste and window functions), otherwise no menu
+  Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([
+    { role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
+  ]) : null);
+  createWindow();
+
+  // Development/testing only: PODIVERSE_SHOT=<file.png> saves a screenshot after loading and quits the program
+  win.webContents.once('did-finish-load', () => {
+    if (process.env.PODIVERSE_SHOT) {
+      setTimeout(async () => {
+        const img = await win.webContents.capturePage();
+        fs.writeFileSync(process.env.PODIVERSE_SHOT, img.toPNG());
+        app.quit();
+      }, Number(process.env.PODIVERSE_SHOT_DELAY) || 3000);
+    }
+  });
+  // Shortly after startup update all podcasts (if enabled); afterwards a timer checks every minute whether the interval has elapsed
+  setTimeout(() => { if (settings.onStart) refreshAll(false); }, 1500);
+  setInterval(autoRefreshTick, 60e3);
+});
+
+// Second program start: restore and focus the existing window
+app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+// All windows closed: quit on Windows/Linux, keep running on macOS (convention)
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+// macOS: click on the dock icon without a window -> new window
+app.on('activate', () => { if (!win && db) createWindow(); });
+// On quit: close the database cleanly (and set it to null first so that no late requests access it)
+app.on('before-quit', () => { const d = db; db = null; try { d && d.close(); } catch {} });

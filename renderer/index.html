@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en" data-accent="teal">
+<head>
+<meta charset="utf-8">
+<!-- Content Security Policy (CSP): only own files/scripts; images and media only from the custom protocols (podiverse-art/podiverse-media) or http(s) for streams. -->
+<!-- So a manipulated feed cannot inject foreign code into the UI. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' podiverse-art: data:; media-src podiverse-media: https: http: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Podiverse</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<!-- Overall layout (see styles.css #app): sidebar, main area, player -->
+<div id="app">
+  <!-- Sidebar: search, navigation (built by app.js) and functions at the bottom. data-t / data-ph / data-title are translation keys (see i18n-*.js). -->
+  <aside id="sidebar">
+    <div class="drag"></div>
+    <div class="search"><span id="ico-search"></span><input id="search" type="search" data-ph="search.ph" autocomplete="off" spellcheck="false"></div>
+    <!-- Navigation entries are inserted by app.js (buildNav) -->
+    <nav id="nav"></nav>
+    <!-- Bottom functions: update progress, refresh all, statistics, OPML import/export -->
+    <div class="side-foot">
+      <div id="refresh-state"></div>
+      <!-- Hint while an OPML import is still running in the background (filled by app.js) -->
+      <div id="import-state"></div>
+      <button class="link" id="btn-refresh" data-t="refresh.all"></button>
+      <button class="link" id="btn-stats" data-t="stats.open"></button>
+      <button class="link" id="btn-import" data-t="opml.import"></button>
+      <button class="link" id="btn-export" data-t="opml.export"></button>
+    </div>
+  </aside>
+
+  <!-- Main area: app.js builds the respective view here -->
+  <main id="main"></main>
+  <!-- Gear at the top right: opens the settings (the icon is inserted by app.js) -->
+  <button id="btn-settings" class="icon-btn" data-title="settings"></button>
+
+  <!-- Video stage for video podcasts (floating; size/full screen/hide in the title bar of the stage) -->
+  <div id="stage" class="hidden">
+    <div class="stage-bar">
+      <span id="stage-title"></span>
+      <span class="grow"></span>
+      <button id="stage-size" data-title="stage.size"></button>
+      <button id="stage-full" data-title="stage.full"></button>
+      <button id="stage-close" data-title="stage.close"></button>
+    </div>
+    <!-- The only media element: plays audio and video (preload=metadata: only preloads the header data) -->
+    <video id="media" playsinline preload="metadata"></video>
+  </div>
+
+  <!-- Player bar: skip buttons and play on the left, cover/title/progress in the middle, speed, sleep timer, video, queue, volume on the right -->
+  <footer id="player">
+    <div class="p-left">
+      <button id="p-back" class="icon-btn"></button>
+      <button id="p-play" class="icon-btn big" data-title="p.play"></button>
+      <button id="p-fwd" class="icon-btn"></button>
+    </div>
+    <div class="p-center">
+      <div class="np-art" id="np-art"></div>
+      <div class="np-body">
+        <div class="np-title" id="np-title"></div>
+        <div class="np-sub" id="np-sub">&nbsp;</div>
+        <div class="np-scrub">
+          <span id="t-cur">0:00</span>
+          <input id="scrub" type="range" min="0" max="1000" value="0" step="1">
+          <span id="t-rem">0:00</span>
+        </div>
+      </div>
+    </div>
+    <div class="p-right">
+      <button id="p-speed" class="pill" data-title="p.speed">1×</button>
+      <button id="p-sleep" class="icon-btn" data-title="p.sleep"></button>
+      <button id="p-video" class="icon-btn" data-title="p.video"></button>
+      <button id="p-queue" class="icon-btn" data-title="p.queue"></button>
+      <span id="ico-vol"></span>
+      <input id="vol" type="range" min="0" max="1" step="0.01" value="1">
+    </div>
+  </footer>
+</div>
+<!-- Layer for context menus and windows (dialogs), filled by app.js -->
+<div id="overlay"></div>
+<!-- Short status messages (toast) -->
+<div id="toast"></div>
+<!-- Translations (must be loaded before app.js), then the program itself -->
+<script src="i18n-a.js"></script>
+<script src="i18n-b.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1519 @@
+// Podiverse - user interface (runs in the renderer process, in the window's web page renderer/index.html).
+// The file is divided into sections:
+//   Helpers · Language · Virtual list · State · Navigation · Episode row · Menus · Show filter · Views · Player · Queue ·
+//   Events from the main process · Sidebar buttons · OPML import/export · Search · Podcast information · Statistics · Settings · Initialisation
+// There is no framework: the UI is built from DOM elements with the small function h(). All data comes via
+// window.podiverse (preload.js) from the main process. Texts are not in the code but in the translation files i18n-a.js / i18n-b.js and
+// are retrieved with t('key').
+'use strict';
+// Interface to the main process (see preload.js)
+const api = window.podiverse;
+// Shorthand for document.querySelector
+const $ = (s, r = document) => r.querySelector(s);
+// On macOS there is a title bar with embedded window buttons: the class 'mac' makes room for it (see styles.css)
+if (api.platform === 'darwin') document.documentElement.classList.add('mac');
+
+/* ================= Helpers ================= */
+// h(): creates a DOM element. props: class, html (innerHTML), on<event> (event function), otherwise attributes (false/null are skipped).
+// Children can be texts, elements or (nested) lists; null/false are skipped.
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  if (props) for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'html') el.innerHTML = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(kid));
+  return el;
+}
+// Common SVG line attributes of the icons (outlines in the text color)
+const S = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
+// Icon collection (SVG paths in a 24x24 grid); an icon is inserted with icon()/ic()/setIcon()
+const ICONS = {
+  play: '<path fill="currentColor" d="M8 5.5v13a1 1 0 0 0 1.5.86l11-6.5a1 1 0 0 0 0-1.72l-11-6.5A1 1 0 0 0 8 5.5z"/>',
+  pause: '<path fill="currentColor" d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/>',
+  home: `<path ${S} d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>`,
+  compass: `<circle ${S} cx="12" cy="12" r="9"/><path ${S} d="M15.5 8.5l-2 5-5 2 2-5z"/>`,
+  shows: `<rect ${S} x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect ${S} x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect ${S} x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect ${S} x="13.5" y="13.5" width="7" height="7" rx="1.5"/>`,
+  clock: `<circle ${S} cx="12" cy="12" r="9"/><path ${S} d="M12 7v5l3 2"/>`,
+  download: `<path ${S} d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/>`,
+  check: `<path ${S} d="M5 12.5l4.5 4.5L19 7.5"/>`,
+  bookmark: `<path ${S} d="M6 4h12v16l-6-4-6 4z"/>`,
+  queue: `<path ${S} d="M4 7h12M4 12h12M4 17h7M18 14v6m-3-3h6"/>`,
+  // Downloaded episode: filled circle with a down arrow (clearly different from the check mark of played episodes)
+  dldone: '<circle cx="12" cy="12" r="9.5" fill="currentColor"/><path d="M12 7v8m0 0l-3.5-3.5M12 15l3.5-3.5" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
+  pin: `<path ${S} d="M9 4h6l-1 5 3 4H7l3-4zM12 13v7"/>`,
+  more: '<circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/>',
+  search: `<circle ${S} cx="11" cy="11" r="6.5"/><path ${S} d="M16 16l4.5 4.5"/>`,
+  moon: `<path ${S} d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>`,
+  video: `<rect ${S} x="3" y="6" width="13" height="12" rx="2"/><path ${S} d="M16 10.5l5-3v9l-5-3"/>`,
+  expand: `<path ${S} d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/>`,
+  shrink: `<path ${S} d="M20 10h-6V4M4 14h6v6M14 10l7-7M10 14l-7 7"/>`,
+  full: `<path ${S} d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>`,
+  close: `<path ${S} d="M6 6l12 12M18 6L6 18"/>`,
+  volume: `<path ${S} d="M4 9.5v5h4l5 4v-13l-5 4zM16.5 9a4 4 0 0 1 0 6"/>`,
+  refresh: `<path ${S} d="M20 11a8 8 0 1 0-2 5.5M20 4v7h-7"/>`,
+  plus: `<path ${S} d="M12 5v14M5 12h14"/>`,
+  trash: `<path ${S} d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>`,
+  chevron: `<path ${S} d="M15 5l-7 7 7 7"/>`,
+  video2: `<rect x="2" y="5" width="20" height="14" rx="2" fill="currentColor"/>`,
+  back15: `<path ${S} d="M12 5a8 8 0 1 1-7.5 5.2M12 2v6L8 5z"/><text x="12" y="16" font-size="7.5" font-weight="700" text-anchor="middle" fill="currentColor" stroke="none">15</text>`,
+  fwd30: `<path ${S} d="M12 5a8 8 0 1 0 7.5 5.2M12 2v6l4-3z"/><text x="12" y="16" font-size="7.5" font-weight="700" text-anchor="middle" fill="currentColor" stroke="none">30</text>`,
+  info: `<circle ${S} cx="12" cy="12" r="9"/><path ${S} d="M12 11v5M12 8v.01"/>`,
+  chart: `<path ${S} d="M5 20V10M12 20V4M19 20v-7"/>`,
+  gear: `<path ${S} d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle ${S} cx="12" cy="12" r="3"/>`,
+};
+// SVG text of an icon in the desired size
+const icon = (n, sz = 20) => `<svg viewBox="0 0 24 24" width="${sz}" height="${sz}">${ICONS[n]}</svg>`;
+// Icon as a DOM element (for use inside h())
+const ic = (n, sz) => h('span', { html: icon(n, sz), style: 'display:inline-flex' });
+// Replaces the content of an element (selector or element) with an icon
+const setIcon = (sel, n, sz = 20) => { const e = typeof sel === 'string' ? $(sel) : sel; e.innerHTML = icon(n, sz); };
+
+// Address of a cover via the custom protocol podiverse-art:// (the main process loads, resizes and caches the image)
+const art = (url) => (url ? `podiverse-art://a/?u=${encodeURIComponent(url)}` : '');
+// Cover tile with a placeholder gradient; the image is only loaded once it becomes visible (lazy loading)
+function cover(url, extra) {
+  const c = h('div', { class: 'cover' + (extra ? ' ' + extra : '') });
+  if (url) c.append(h('img', { src: art(url), loading: 'lazy', decoding: 'async', alt: '', draggable: 'false' }));
+  return c;
+}
+
+/* ================= Language ================= */
+// Multilingual UI: window.I18N (from i18n-a.js/i18n-b.js) holds one dictionary { key: text } per language
+const I18N = window.I18N;
+// Order of the languages in the selection; at the same time the list of supported languages
+const LANG_ORDER = ['de', 'en', 'da', 'fr', 'ga', 'it', 'nl', 'no', 'pt', 'sv', 'es'];
+// LANG = active language, LOC = matching locale code for Intl formatting (Norwegian: 'nb'),
+// dateFmt/rtf/numFmt = formatters for dates, 'today/yesterday' and numbers in this language
+// plural = Intl.PluralRules of the language (decides between the singular and plural form of a text, see t())
+let LANG = 'en', LOC = 'en', dateFmt, rtf, numFmt, plural = new Intl.PluralRules('en');
+// t(): returns the text for a key in the active language (falling back to English, finally the key itself).
+// Placeholders of the form {name} are replaced by the values from v, e.g. t('ep.left', { t: '5 min' }).
+// Texts that depend on a number have the form { one: '...', other: '...' } (further plural categories of the language are possible):
+// the form is chosen by the language's plural rules from the number v.n, e.g. t('shows.count', { n: 1 }) -> '1 subscribed'.
+// If the language has no text for the needed category, 'other' is used.
+const t = (k, v) => {
+  let s = (I18N[LANG] && I18N[LANG][k]) ?? I18N.en[k] ?? k;
+  if (s && typeof s === 'object') s = s[plural.select(v && v.n)] ?? s.other;
+  if (v) s = s.replace(/\{(\w+)\}/g, (_, n) => (v[n] ?? ''));
+  return s;
+};
+// From the list of system languages (by priority) pick the first supported one; if there is none, English is used
+function systemLang(list) {
+  for (const l of list || []) {
+    let b = String(l).toLowerCase().split(/[-_]/)[0];
+    if (b === 'nb' || b === 'nn') b = 'no';
+    if (LANG_ORDER.includes(b)) return b;
+  }
+  return 'en';
+}
+// Switches the language and creates the matching formatters
+function setLang(code) {
+  LANG = I18N[code] ? code : 'en';
+  LOC = LANG === 'no' ? 'nb' : LANG;
+  dateFmt = new Intl.DateTimeFormat(LOC, { day: 'numeric', month: 'short', year: 'numeric' });
+  rtf = new Intl.RelativeTimeFormat(LOC, { numeric: 'auto' });
+  numFmt = new Intl.NumberFormat(LOC);
+  plural = new Intl.PluralRules(LOC);
+  document.documentElement.lang = LOC;
+}
+// Translates the elements that are fixed in the HTML: data-t = text, data-ph = placeholder, data-title = tooltip
+function applyStatic() {
+  document.querySelectorAll('[data-t]').forEach((e) => { e.textContent = t(e.dataset.t); });
+  document.querySelectorAll('[data-ph]').forEach((e) => { e.placeholder = t(e.dataset.ph); });
+  document.querySelectorAll('[data-title]').forEach((e) => { e.title = t(e.dataset.title); });
+}
+// Capitalise the first letter (locale-aware)
+const cap = (s) => s.charAt(0).toLocaleUpperCase(LOC) + s.slice(1);
+// Date for episode lists: 'Today', 'Yesterday', weekday (within a week), otherwise the date - each in the active language
+function fmtDate(ms) {
+  if (!ms) return '';
+  const d = new Date(ms), now = new Date();
+  const days = Math.floor((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+  if (days === 0) return cap(rtf.format(0, 'day'));
+  if (days === 1) return cap(rtf.format(-1, 'day'));
+  if (days > 1 && days < 7) return cap(d.toLocaleDateString(LOC, { weekday: 'long' }));
+  return dateFmt.format(d);
+}
+// Duration in hours/minutes, e.g. '1 hr 5 min' (at least 1 minute)
+function fmtMin(sec) {
+  const m = Math.max(1, Math.round(sec / 60));
+  return m >= 60 ? `${Math.floor(m / 60)} ${t('uh')} ${m % 60 ? (m % 60) + ' ' + t('um') : ''}`.trim() : `${m} ${t('um')}`;
+}
+// Time display of the player: m:ss or h:mm:ss
+function fmtClock(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  const hh = Math.floor(sec / 3600), mm = Math.floor((sec % 3600) / 60), ss = sec % 60;
+  return (hh ? hh + ':' + String(mm).padStart(2, '0') : mm) + ':' + String(ss).padStart(2, '0');
+}
+// File size in MB or GB
+const fmtBytes = (b) => (b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFixed(0) + ' MB');
+
+// Toast: short status message at the bottom edge, disappears after 2.6 s
+let toastT;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600);
+}
+
+// Security: descriptions come from foreign feeds and may contain arbitrary HTML. sanitize() builds a clean fragment from it
+// that contains only a few harmless tags (without attributes, except http(s) links); scripts, frames etc. are discarded.
+const ALLOWED = new Set(['P', 'BR', 'UL', 'OL', 'LI', 'A', 'B', 'STRONG', 'I', 'EM', 'H1', 'H2', 'H3', 'H4', 'BLOCKQUOTE']);
+// Converts feed HTML (or plain text) into a safe DOM fragment. Plain text is split into paragraphs.
+function sanitize(html) {
+  html = html || '';
+  if (!/<[a-z][\s\S]*>/i.test(html)) html = html.split(/\n{2,}/).map((p) => '<p>' + p.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br>') + '</p>').join('');
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const out = document.createDocumentFragment();
+  (function walk(src, dst) {
+    for (const n of src.childNodes) {
+      if (n.nodeType === 3) dst.append(n.textContent);
+      else if (n.nodeType === 1) {
+        if (['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT'].includes(n.tagName)) continue;
+        if (ALLOWED.has(n.tagName)) {
+          const el = document.createElement(n.tagName.toLowerCase());
+          if (n.tagName === 'A') { const href = n.getAttribute('href') || ''; if (/^https?:/i.test(href)) { el.setAttribute('href', href); el.dataset.ext = '1'; } }
+          walk(n, el); dst.append(el);
+        } else walk(n, dst);
+      }
+    }
+  })(doc.body, out);
+  return out;
+}
+// External links in descriptions open in the default browser instead of in the program window
+document.addEventListener('click', (e) => {
+  const a = e.target.closest && e.target.closest('a[data-ext]');
+  if (a) { e.preventDefault(); api.openExternal(a.getAttribute('href')); }
+});
+
+// Virtual list: creates only the rows/tiles that are currently visible (plus a buffer). This keeps the UI smooth even with tens of thousands of episodes.
+/* ================= Virtual list / grid ================= */
+// VList(scroller, source, render, rowH, grid): displays the entries of 'source' (object with count and get(i)).
+//   render(item, index) creates the element of an entry; rowH = row height; with 'grid' ({minW, text, gap}) a tile grid with an automatic number of columns is formed.
+class VList {
+  constructor({ scroller, source, render, rowH, grid }) {
+    Object.assign(this, { scroller, source, render, rowH, grid });
+    this.host = h('div', { class: 'vhost' });
+    this.rows = new Map();
+    this.cols = 1; this.cellW = 0;
+    this.onScroll = () => this.schedule();
+    scroller.addEventListener('scroll', this.onScroll, { passive: true });
+    this.ro = new ResizeObserver(() => { this.layout(); });
+    this.ro.observe(scroller);
+    source.onload = () => this.update(true);
+  }
+  // Recomputes columns/row height (e.g. after a window resize) and sets the total height so that the scroll bar is correct
+  layout() {
+    const w = this.host.clientWidth || this.scroller.clientWidth - 64;
+    if (this.grid) {
+      const { minW, text, gap } = this.grid;
+      this.cols = Math.max(1, Math.floor((w + gap) / (minW + gap)));
+      this.cellW = (w - gap * (this.cols - 1)) / this.cols;
+      this.rowH = this.cellW + text + gap;
+    }
+    const rows = Math.ceil(this.source.count / this.cols);
+    this.host.style.height = rows * this.rowH + 'px';
+    for (const r of this.rows.values()) r.el.remove();
+    this.rows.clear();
+    this.update();
+  }
+  // Update at most once per screen refresh (requestAnimationFrame)
+  schedule() { if (this.raf) return; this.raf = requestAnimationFrame(() => { this.raf = 0; this.update(); }); }
+  // Removes rows that are no longer visible and creates the newly visible ones. fillOnly: only replace placeholders whose data has been loaded in the meantime.
+  update(fillOnly) {
+    if (!this.host.isConnected) return;
+    const top = this.host.getBoundingClientRect().top - this.scroller.getBoundingClientRect().top;
+    const viewH = this.scroller.clientHeight;
+    const rowsTotal = Math.ceil(this.source.count / this.cols);
+    const r0 = Math.max(0, Math.floor(-top / this.rowH) - 3);
+    const r1 = Math.min(rowsTotal - 1, Math.ceil((viewH - top) / this.rowH) + 3);
+    const a = r0 * this.cols, b = Math.min(this.source.count - 1, (r1 + 1) * this.cols - 1);
+    for (const [i, r] of this.rows) {
+      if (i < a || i > b) { r.el.remove(); this.rows.delete(i); }
+      else if (fillOnly && !r.loaded && this.source.get(i)) { r.el.remove(); this.rows.delete(i); }
+    }
+    if (this.source.ensure) this.source.ensure(a, b);
+    for (let i = a; i <= b; i++) {
+      if (this.rows.has(i)) continue;
+      const item = this.source.get(i);
+      const el = this.render(item, i);
+      const row = Math.floor(i / this.cols), col = i % this.cols;
+      el.style.top = row * this.rowH + 'px';
+      if (this.grid) { el.style.left = col * (this.cellW + this.grid.gap) + 'px'; el.style.width = this.cellW + 'px'; el.style.height = this.rowH - this.grid.gap + 'px'; }
+      else { el.style.left = '0'; el.style.right = '0'; el.style.height = this.rowH + 'px'; }
+      this.host.append(el);
+      this.rows.set(i, { el, loaded: !!item });
+    }
+  }
+  // Redraws the visible entries for which fn(item) is true (e.g. after the playback state changed)
+  redrawWhere(fn) {
+    for (const [i, r] of this.rows) {
+      const item = this.source.get(i);
+      if (!item || !fn(item)) continue;
+      const el = this.render(item, i);
+      el.style.cssText = r.el.style.cssText;
+      r.el.replaceWith(el); r.el = el;
+    }
+  }
+  // Inserts the list into the page
+  mount(parent) { parent.append(this.host); this.layout(); }
+  // Ends the list (removes event listeners)
+  destroy() { this.scroller.removeEventListener('scroll', this.onScroll); this.ro.disconnect(); }
+}
+
+// Data source for episode lists: loads the data page by page (80 entries) from the main process, and only the pages currently needed
+const PAGE = 80;
+// PagedSource(scope): scope describes the view (see db.js). count = total, pages = loaded pages, pending = running requests,
+// ver = version counter so that late replies of outdated requests are ignored
+class PagedSource {
+  constructor(scope) { this.scope = scope; this.count = 0; this.pages = new Map(); this.pending = new Set(); this.ver = 0; }
+  // Load the number of entries
+  async init() { this.count = await api.eps.count(this.scope); return this; }
+  // Entry no. i if its page is already loaded (otherwise undefined -> a placeholder is shown)
+  get(i) { const p = this.pages.get((i / PAGE) | 0); return p ? p[i % PAGE] : undefined; }
+  // Makes sure all pages for the entries a..b are loaded; afterwards notifies the list via onload
+  ensure(a, b) {
+    for (let p = (a / PAGE) | 0; p <= ((b / PAGE) | 0); p++) {
+      if (this.pages.has(p) || this.pending.has(p)) continue;
+      this.pending.add(p);
+      const ver = this.ver;
+      api.eps.range(this.scope, p * PAGE, PAGE).then((rows) => {
+        if (ver !== this.ver) return;
+        this.pending.delete(p); this.pages.set(p, rows);
+        this.onload && this.onload();
+      });
+    }
+  }
+  // Changes fields of an already loaded episode in memory (e.g. played, dl_state) without reloading
+  patch(id, f) { for (const rows of this.pages.values()) for (const r of rows) if (r.id === id) Object.assign(r, f); }
+}
+// Data source for small, completely loaded lists (e.g. the shows)
+class ArraySource {
+  constructor(arr) { this.arr = arr; this.count = arr.length; }
+  get(i) { return this.arr[i]; }
+}
+
+// Global state of the UI
+/* ================= State ================= */
+// shows = subscribed shows (+ showById, subscribedUrls for fast lookup), route/history = current view and history,
+// ep = currently loaded episode, queueIds = episodes in the queue, dl = running downloads, lists = active virtual lists of the view,
+// speed = playback speed, sleep = sleep timer, filter = filter of the show overview (added below)
+const state = {
+  shows: [], showById: new Map(), subscribedUrls: new Set(),
+  route: null, history: [],
+  ep: null, queueIds: new Set(),
+  dl: new Map(), // id -> {state, received, total}
+  lists: [],
+  speed: 1, sleep: null,
+};
+// main = main area (views), media = the <video> element that plays audio AND video
+const main = $('#main');
+const media = $('#media');
+
+// Reloads the subscribed shows (after subscription changes/updates)
+async function loadShows() {
+  state.shows = await api.shows.list();
+  state.showById = new Map(state.shows.map((s) => [s.id, s]));
+  state.subscribedUrls = new Set(state.shows.map((s) => s.feed_url));
+}
+// Reloads the ids of the episodes in the queue
+const queueRefresh = async () => { state.queueIds = new Set(await api.queue.ids()); };
+
+// Applies a change to an episode (e.g. 'played') to all visible lists and the current playback
+function patchEpisode(id, f) {
+  for (const l of state.lists) { l.source.patch && l.source.patch(id, f); l.redrawWhere((it) => it.id === id); }
+  if (state.ep && state.ep.id === id) Object.assign(state.ep, f);
+}
+
+// Navigation in the sidebar and switching pages
+/* ================= Navigation ================= */
+// Entries of the sidebar: id = name of the view (VIEWS), label = translation key, icon; { h } = sub heading
+const NAV = [
+  { id: 'home', label: 'nav.home', icon: 'play' },
+  { id: 'discover', label: 'nav.discover', icon: 'compass' },
+  { h: 'nav.library' },
+  { id: 'shows', label: 'nav.shows', icon: 'shows' },
+  { id: 'latest', label: 'nav.latest', icon: 'clock' },
+  { id: 'queue', label: 'nav.queue', icon: 'queue' },
+  { id: 'saved', label: 'nav.saved', icon: 'bookmark' },
+  { id: 'downloads', label: 'nav.downloads', icon: 'download' },
+];
+// Rebuilds the sidebar in the current language
+function buildNav() {
+  const nav = $('#nav'); nav.replaceChildren();
+  for (const n of NAV) {
+    if (n.h) { nav.append(h('div', { class: 'nav-h' }, t(n.h))); continue; }
+    if (n.id === 'discover' && SET.discoverOn === false) continue; // switched off in the settings
+    nav.append(h('button', { class: 'nav-i', 'data-nav': n.id, onclick: () => go({ name: n.id }) }, ic(n.icon, 18), t(n.label), h('span', { class: 'badge', id: 'bd-' + n.id })));
+  }
+}
+// Highlights the entry of the current view
+function highlightNav() {
+  const name = state.route && state.route.name;
+  document.querySelectorAll('.nav-i').forEach((b) => b.classList.toggle('on', b.dataset.nav === name));
+}
+
+// Tears down the current view (ends virtual lists)
+function disposeView() {
+  state.lists.forEach((l) => l.destroy());
+  state.lists = [];
+}
+// Switches to the view 'route' ({ name, ... }): dispose the old view, clear the main area, build the new view.
+// replace=true: do not store in the history (back button). Errors are shown in the view.
+// Is the text a web address (feed URL)? Adding a podcast by its feed URL must work even if 'Discover' is switched off.
+const isFeedUrl = (v) => /^https?:\/\//i.test(String(v || '').trim());
+async function go(route, { replace = false } = {}) {
+  // 'Discover' is switched off in the settings: only the page for adding a feed URL (a 'discover' route with a web address) is still reachable
+  if (route.name === 'discover' && SET.discoverOn === false && !isFeedUrl(route.q)) route = { name: 'home' };
+  if (!replace && state.route) state.history.push(state.route);
+  state.route = route;
+  disposeView();
+  highlightNav();
+  main.replaceChildren();
+  main.scrollTop = 0;
+  try { await (VIEWS[route.name] || VIEWS.home)(route); }
+  catch (e) { main.replaceChildren(h('div', { class: 'empty' }, h('h3', null, t('err.title')), String(e.message || e))); }
+}
+// Back to the previous view (or to the start page)
+function back() { const r = state.history.pop(); if (r) go(r, { replace: true }); else go({ name: 'home' }, { replace: true }); }
+// Rebuild the current view (e.g. after a language change)
+const rerender = () => go(state.route, { replace: true });
+
+// Presentation of an episode in lists
+/* ================= Episode row ================= */
+// Label/icon of the play button: played, pause, 'x min left' or total duration
+function playLabel(e) {
+  if (e.played) return ['check', t('ep.played')];
+  if (state.ep && state.ep.id === e.id && !media.paused) return ['pause', t('ep.pause')];
+  if (e.position > 5 && e.duration) return ['play', t('ep.left', { t: fmtMin(Math.max(0, e.duration - e.position)) })];
+  return ['play', e.duration ? fmtMin(e.duration) : t('ep.play')];
+}
+// Download button of an episode: download / progress ring (click = cancel) / downloaded (click = delete)
+function dlButton(e) {
+  const d = state.dl.get(e.id) || (e.dl_state ? { state: e.dl_state } : null);
+  const st = d && d.state;
+  const b = h('button', { 'data-dl': e.id });
+  if (st === 'done') { b.title = t('ep.dlDone'); b.classList.add('dl-done'); b.innerHTML = icon('dldone', 18); b.onclick = (ev) => { ev.stopPropagation(); api.dl.remove(e.id); }; }
+  else if (st === 'downloading' || st === 'queued') {
+    const pct = d.total ? Math.round((d.received / d.total) * 100) : 0;
+    b.title = t('ep.dlBusy');
+    b.append(h('span', { class: 'ring' + (d.total ? '' : ' ind'), style: `--p:${pct}` }));
+    b.onclick = (ev) => { ev.stopPropagation(); api.dl.cancel(e.id); };
+  } else { b.title = t('ep.dl'); b.innerHTML = icon('download', 18); b.onclick = (ev) => { ev.stopPropagation(); api.dl.start(e.id); }; }
+  return b;
+}
+// Creates an episode row (cover, date, title, snippet, play button, progress, actions). If e is empty, a placeholder is
+// shown until the data arrives. The currently playing episode is highlighted.
+function episodeRow(e, i, opts = {}) {
+  if (!e) return h('div', { class: 'ep' }, h('div', { class: 'cover', style: 'width:92px' }), h('div', { class: 'body' }, h('div', { class: 'skel', style: 'width:30%' }), h('div', { class: 'skel', style: 'width:70%' }), h('div', { class: 'skel' })));
+  const now = state.ep && state.ep.id === e.id;
+  const [pi, pl] = playLabel(e);
+  const prog = e.position > 5 && e.duration && !e.played ? h('div', { class: 'prog' }, h('i', { style: `width:${Math.min(100, (e.position / e.duration) * 100)}%` })) : null;
+  const dls = (state.dl.get(e.id) || {}).state || e.dl_state; // running downloads are labelled in the meta line
+  const meta = [fmtDate(e.pub_date), opts.showName ? e.show_title : null, dls === 'queued' ? t('dl.queued') : dls === 'downloading' ? t('dl.running') : null].filter(Boolean).join(' · ');
+  const row = h('div', { class: 'ep' + (now ? ' now' : '') + (e.played ? ' played' : ''), 'data-ep': e.id, oncontextmenu: (ev) => { ev.preventDefault(); epMenu(e, ev.clientX, ev.clientY); } },
+    h('div', { style: 'position:relative;flex:none;cursor:pointer', onclick: () => playEpisode(e.id) },
+      cover(e.image_url || e.show_image), h('div', { class: 'pl', html: icon(now && !media.paused ? 'pause' : 'play', 30) })),
+    h('div', { class: 'body' },
+      h('div', { class: 'm' }, e.is_video ? '▣ ' : '', meta),
+      h('div', { class: 'tt', onclick: () => openEpisode(e.id) }, e.title),
+      h('div', { class: 'sn' }, e.snippet || ''),
+      h('div', { class: 'ft' },
+        h('button', { class: 'pill', onclick: () => playEpisode(e.id) }, ic(pi, 14), pl), prog)),
+    h('div', { class: 'act' },
+      e.dl_keep && e.dl_state ? h('span', { class: 'keep', title: t('dl.keepBadge'), html: icon('pin', 16) }) : null,
+      dlButton(e),
+      h('button', { title: t('ep.more'), onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); epMenu(e, r.right - 200, r.bottom + 4); }, html: icon('more', 18) })));
+  return row;
+}
+// List of all episodes of a view (scope) as a virtual list; shows 'empty' if there are none
+function episodeList(scope, { showName = true, empty } = {}) {
+  const src = new PagedSource(scope);
+  const wrap = h('div');
+  src.init().then(() => {
+    if (!src.count) { wrap.append(empty || h('div', { class: 'empty' }, t('e.empty'))); return; }
+    const vl = new VList({ scroller: main, source: src, rowH: 124, render: (e, i) => episodeRow(e, i, { showName }) });
+    state.lists.push(vl); vl.mount(wrap);
+  });
+  return wrap;
+}
+
+// Context menus and detail windows. Everything appears in the #overlay layer above the UI.
+/* ================= Menus & details ================= */
+// A click next to a window/menu or the Esc key closes the layer
+const overlay = $('#overlay');
+function closeOverlay() { overlay.replaceChildren(); }
+overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) closeOverlay(); });
+// Esc closes windows and menus
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeOverlay(); });
+// Shows a context menu at position x/y. items: { label, icon, run } or '-' for a separator. The menu stays within the visible area.
+function popup(x, y, items) {
+  closeOverlay();
+  const m = h('div', { class: 'menu' });
+  for (const it of items) {
+    if (it === '-') { m.append(h('hr')); continue; }
+    m.append(h('button', { onclick: () => { closeOverlay(); it.run(); } }, it.icon ? ic(it.icon, 16) : null, it.label));
+  }
+  overlay.append(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + 'px';
+  m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
+  return m;
+}
+// Context menu of an episode (play, queue, save, mark as played, download, go to show, details)
+function epMenu(e, x, y) {
+  const q = state.queueIds.has(e.id);
+  popup(x, y, [
+    { label: t('m.play'), icon: 'play', run: () => playEpisode(e.id) },
+    { label: t('m.next'), icon: 'queue', run: () => queueAdd(e.id, true) },
+    { label: q ? t('m.removeQ') : t('m.later'), icon: 'queue', run: () => (q ? queueRemove(e.id) : queueAdd(e.id, false)) },
+    '-',
+    { label: e.saved ? t('m.unsave') : t('m.save'), icon: 'bookmark', run: async () => { await api.eps.setSaved(e.id, !e.saved); patchEpisode(e.id, { saved: e.saved ? 0 : 1 }); } },
+    ...(SET.autoDeleteDl && e.dl_state ? [{ label: e.dl_keep ? t('m.unkeep') : t('m.keep'), icon: 'pin', run: async () => { await api.eps.setKeep(e.id, !e.dl_keep); patchEpisode(e.id, { dl_keep: e.dl_keep ? 0 : 1 }); } }] : []),
+    { label: e.played ? t('m.markUnplayed') : t('m.markPlayed'), icon: 'check', run: async () => { await api.eps.setPlayed(e.id, !e.played); patchEpisode(e.id, { played: e.played ? 0 : 1, position: 0 }); } },
+    e.dl_state === 'done' ? { label: t('m.delDl'), icon: 'trash', run: () => api.dl.remove(e.id) } : { label: t('m.dl'), icon: 'download', run: () => api.dl.start(e.id) },
+    '-',
+    { label: t('m.toShow'), icon: 'shows', run: () => go({ name: 'show', id: e.show_id }) },
+    { label: t('m.details'), run: () => openEpisode(e.id) },
+  ]);
+}
+// Detail window of an episode with its description (rendered safely) and actions
+async function openEpisode(id) {
+  const e = await api.eps.get(id);
+  if (!e) return;
+  closeOverlay();
+  const sheet = h('div', { class: 'sheet' },
+    h('button', { class: 'icon-btn x', onclick: closeOverlay, html: icon('close', 18) }),
+    h('div', { class: 'top' }, cover(e.image_url || e.show_image),
+      h('div', null,
+        h('div', { style: 'color:var(--fg2);font-size:12px;text-transform:uppercase' }, [fmtDate(e.pub_date), e.duration ? fmtMin(e.duration) : '', e.is_video ? t('d.video') : ''].filter(Boolean).join(' · ')),
+        h('h2', null, e.title),
+        h('div', { class: 'show-link', onclick: () => { closeOverlay(); go({ name: 'show', id: e.show_id }); } }, e.show_title),
+        h('div', { class: 'btns' },
+          h('button', { class: 'btn', onclick: () => { closeOverlay(); playEpisode(e.id); } }, ic('play', 16), t('ep.play')),
+          h('button', { class: 'btn sec', onclick: () => { queueAdd(e.id, false); } }, ic('queue', 16), t('d.later')),
+          h('button', { class: 'btn sec', onclick: () => api.dl.start(e.id) }, ic('download', 16), t('d.dl'))))),
+    h('div', { class: 'rich' }, sanitize(e.description)));
+  overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
+}
+
+// Filter of the show overview: language, category, last update, unplayed episodes. The selection is remembered in the browser storage.
+/* ================= Show filter ================= */
+// Periods of the filter 'Last updated' in milliseconds
+const UPD_MS = { '24h': 864e5, '7d': 7 * 864e5, '1m': 30 * 864e5, '2m': 61 * 864e5, '6m': 182 * 864e5, '1y': 365 * 864e5 };
+// Empty filter (show everything)
+const newFilter = () => ({ langs: [], cats: [], upd: 'any', unplayed: false });
+// Load the stored filter (if present and readable)
+state.filter = newFilter();
+try { const f = JSON.parse(localStorage.getItem('showFilter') || 'null'); if (f) state.filter = { ...newFilter(), ...f }; } catch {}
+// Save the filter
+const saveFilter = () => { try { localStorage.setItem('showFilter', JSON.stringify(state.filter)); } catch {} };
+const resetFilter = () => { state.filter = newFilter(); saveFilter(); };
+// Is any filter set?
+const filterActive = () => { const f = state.filter; return f.langs.length || f.cats.length || f.upd !== 'any' || f.unplayed; };
+// Language name in the UI language (e.g. 'de' -> 'German')
+function langName(c) { try { return cap(new Intl.DisplayNames([LOC], { type: 'language' }).of(c) || c); } catch { return c; } }
+// Choices: only languages/categories that occur in at least one subscribed podcast
+const filterLangs = () => [...new Set(state.shows.map((s) => s.language).filter(Boolean))].map((c) => [c, langName(c)]).sort((a, b) => a[1].localeCompare(b[1], LOC));
+// Categories of a show as a list (JSON array in 'cats')
+const showCats = (s) => { try { const a = JSON.parse(s.cats); return Array.isArray(a) ? a : []; } catch { return []; } };
+const filterCats = () => [...new Set(state.shows.flatMap(showCats))].map((c) => [c, c]).sort((a, b) => a[1].localeCompare(b[1], LOC));
+// Removes selections that no longer exist and hides the language/category filter when there is only one value
+function pruneFilter() {
+  const f = state.filter, l = filterLangs().map((x) => x[0]), c = filterCats().map((x) => x[0]);
+  keepOnly(f.langs, (x) => l.length > 1 && l.includes(x));
+  keepOnly(f.cats, (x) => c.length > 1 && c.includes(x));
+}
+// Does a show match the filter? All set criteria must apply (AND); within language/category one hit is enough (OR)
+function showPasses(s) {
+  const f = state.filter;
+  if (f.langs.length && !f.langs.includes(s.language)) return false;
+  if (f.cats.length && !showCats(s).some((c) => f.cats.includes(c))) return false;
+  if (f.upd !== 'any') {
+    const age = Date.now() - (s.latest || 0);
+    if (f.upd === 'old') { if (age <= 365 * 864e5) return false; }
+    else if (!s.latest || age > UPD_MS[f.upd]) return false;
+  }
+  if (f.unplayed && !(s.unplayed > 0)) return false;
+  return true;
+}
+// Drop-down list with checkboxes below a button (multiple selection); onChange is called on every change
+function openChecklist(btn, opts, selected, onChange) {
+  closeOverlay();
+  const r = btn.getBoundingClientRect();
+  const panel = h('div', { class: 'menu chklist' }, opts.map(([v, label]) => h('label', { class: 'chk-i' },
+    h('input', { type: 'checkbox', ...(selected.includes(v) ? { checked: '' } : {}), onchange: (ev) => {
+      const i = selected.indexOf(v);
+      if (ev.target.checked && i < 0) selected.push(v); else if (!ev.target.checked && i >= 0) selected.splice(i, 1);
+      onChange();
+    } }), label)));
+  overlay.append(panel);
+  panel.style.left = Math.max(8, Math.min(r.left, innerWidth - panel.offsetWidth - 8)) + 'px';
+  panel.style.top = r.bottom + 4 + 'px';
+}
+// Round drop-down of a filter bar (looks like a filter chip): label = caption, opts = [[value, text]], current = selected value,
+// onPick(value) is called on a change (the value arrives as text), cls = optional extra class
+function pillSelect(label, opts, current, onPick, cls = '') {
+  return h('label', { class: 'fsel' + (cls ? ' ' + cls : '') }, label,
+    h('select', { class: 'sel', onchange: (ev) => onPick(ev.target.value) }, opts.map(([v, text]) => h('option', { value: v, ...(String(v) === String(current) ? { selected: '' } : {}) }, text))));
+}
+// Drop-down 'Sort by' of a filter bar: keys = [[value, translation key]]. It is placed at the right edge of the bar (class sortsel).
+function sortSelect(keys, current, onPick) {
+  return pillSelect(t('sort.label'), keys.map(([k, key]) => [k, t(key)]), current, onPick, 'sortsel');
+}
+// Sort orders of the show overview ('latest' = date of the newest episode = 'last updated'); default: by name, ascending
+const cmpName = (a, b) => a.title.localeCompare(b.title, LOC, { sensitivity: 'base', numeric: true });
+const SHOW_SORTS = {
+  nameAsc: cmpName, nameDesc: (a, b) => cmpName(b, a),
+  updAsc: (a, b) => (a.latest || 0) - (b.latest || 0) || cmpName(a, b), updDesc: (a, b) => (b.latest || 0) - (a.latest || 0) || cmpName(a, b),
+};
+let showSort = 'nameAsc';
+try { const v = localStorage.getItem('showSort'); if (SHOW_SORTS[v]) showSort = v; } catch {}
+// Sort orders of the 'Downloads' view (applied by the database, see DL_SORTS in db.js); default: most recently downloaded first.
+// 'Release date' is the publication date of the episode.
+const DL_SORT_KEYS = [['dlDesc', 'sort.dlDesc'], ['dlAsc', 'sort.dlAsc'], ['titleAsc', 'sort.titleAsc'], ['titleDesc', 'sort.titleDesc'], ['pubDesc', 'sort.pubDesc'], ['pubAsc', 'sort.pubAsc']];
+let dlSort = 'dlDesc';
+try { const v = localStorage.getItem('dlSort'); if (DL_SORT_KEYS.some((k) => k[0] === v)) dlSort = v; } catch {}
+// Removes the entries of the list 'arr' for which keep(entry) is false - in place, because an open checklist keeps working on the same array
+// even if the view has been rebuilt in the meantime (the filter lists must therefore never be replaced by new arrays)
+function keepOnly(arr, keep) { for (let i = arr.length - 1; i >= 0; i--) if (!keep(arr[i])) arr.splice(i, 1); }
+// Button of a filter bar that opens a checklist and shows the number of selected entries
+function filterChip(label, opts, selected, onChange) {
+  const b = h('button', { class: 'chip' + (selected.length ? ' on' : '') }, label + (selected.length ? ` (${selected.length})` : '') + ' ▾');
+  b.onclick = () => openChecklist(b, opts, selected, onChange);
+  return b;
+}
+// Filter of the 'Downloads' view: podcasts, languages and categories (several choices each; a hit in any of them is enough per group) and the played state.
+// Plus the played state (a list that may contain 'played' and 'unplayed'; none or both = all episodes). Remembered like the show filter. The choices are the podcasts that currently have downloads.
+state.dlFilter = { shows: [], langs: [], cats: [], played: [] };
+try { const f = JSON.parse(localStorage.getItem('dlFilter') || 'null'); if (f) state.dlFilter = { ...state.dlFilter, ...f }; } catch {}
+const saveDlFilter = () => { try { localStorage.setItem('dlFilter', JSON.stringify(state.dlFilter)); } catch {} };
+const dlFilterActive = () => { const f = state.dlFilter; return !!(f.shows.length || f.langs.length || f.cats.length || f.played.length); };
+
+// Discover: settings of the view, remembered in the browser storage. country = '' means the system country, genre = chart category (0 = all),
+// cats = category filter of the search results, hideSub = hide subscribed podcasts, sort = sort order
+state.disc = { country: '', genre: 0, cats: [], hideSub: false, sort: 'rank' };
+try { const d = JSON.parse(localStorage.getItem('discover') || 'null'); if (d) state.disc = { ...state.disc, ...d }; } catch {}
+if (!Array.isArray(state.disc.cats)) state.disc.cats = [];
+const saveDisc = () => { try { localStorage.setItem('discover', JSON.stringify(state.disc)); } catch {} };
+// Top-level podcast categories (genre ids of the Apple directory, same list as GENRE_IDS in main.js); the names are translations 'genre.<id>'
+const DISC_GENRES = [1301, 1321, 1303, 1304, 1483, 1511, 1487, 1512, 1305, 1502, 1310, 1489, 1314, 1533, 1324, 1545, 1318, 1488, 1309];
+// [id, translated name] pairs for a list of genre ids, sorted by name
+const genreOpts = (ids) => ids.map((g) => [g, t('genre.' + g)]).sort((x, y) => x[1].localeCompare(y[1], LOC));
+// Countries offered for charts and search (stores of the Apple directory); the system country is added if it is not in the list
+const DISC_COUNTRIES = ['de', 'at', 'ch', 'us', 'gb', 'ie', 'ca', 'au', 'nz', 'fr', 'be', 'lu', 'it', 'es', 'pt', 'nl', 'dk', 'se', 'no', 'fi', 'pl', 'cz', 'hu', 'gr', 'tr', 'ro', 'jp', 'kr', 'br', 'mx', 'ar', 'cl', 'co', 'in', 'za', 'il', 'sg', 'ae', 'ph', 'id'];
+// Name of a country in the UI language (e.g. 'de' -> 'Germany')
+function regionName(c) { try { return new Intl.DisplayNames([LOC], { type: 'region' }).of(c.toUpperCase()) || c; } catch { return c; } }
+// Sort orders of the Discover results ('released' = date of the newest episode, 'rank' = position in the chart / search result)
+const DISC_SORTS = {
+  rank: (a, b) => a.rank - b.rank,
+  nameAsc: cmpName, nameDesc: (a, b) => cmpName(b, a),
+  updDesc: (a, b) => b.released - a.released || a.rank - b.rank, updAsc: (a, b) => a.released - b.released || a.rank - b.rank,
+  epsDesc: (a, b) => b.episodes - a.episodes || a.rank - b.rank,
+};
+const DISC_SORT_KEYS = [['rank', 'sort.rank'], ['nameAsc', 'sort.nameAsc'], ['nameDesc', 'sort.nameDesc'], ['updDesc', 'sort.updDesc'], ['updAsc', 'sort.updAsc'], ['epsDesc', 'sort.epsDesc']];
+
+// The views (pages). VIEWS[name](route) builds one page in the main area.
+/* ================= Views ================= */
+// Page header with heading, optional extra text and an optional button on the right
+function pageHead(title, sub, extra) {
+  return h('div', { class: 'page-h' }, h('h1', null, title), sub ? h('span', { class: 'sub' }, sub) : null, h('span', { class: 'grow' }), extra);
+}
+// Context menu of a show (right click in the overview): refresh feed, play/download latest episode, information, unsubscribe
+function showMenu(s, x, y) {
+  popup(x, y, [
+    { label: t('sm.refresh'), icon: 'refresh', run: async () => { toast(t('show.refreshing')); try { await api.shows.refresh(s.id); toast(t('show.refreshed')); } catch (e) { toast(t('show.error', { e: e.message })); } } },
+    '-',
+    { label: t('sm.playLatest'), icon: 'play', run: async () => { const id = await api.shows.latestEp(s.id); if (id) playEpisode(id); else toast(t('sm.noEps')); } },
+    { label: t('sm.dlLatest'), icon: 'download', run: async () => {
+      const id = await api.shows.latestEp(s.id); if (!id) { toast(t('sm.noEps')); return; }
+      const e = await api.eps.get(id);
+      if (e && e.dl_state === 'done') { toast(t('sm.dlHave')); return; }
+      api.dl.start(id); toast(t('sm.dlStarted')); } },
+    '-',
+    { label: t('sm.info'), icon: 'info', run: () => openShowInfo(s.id) },
+    { label: t('sm.unsub'), icon: 'trash', run: async () => { await api.shows.unsubscribe(s.id); await loadShows(); updateBadges(); toast(t('sm.unsubDone', { t: s.title })); if (state.route && state.route.name === 'shows') rerender(); } },
+  ]);
+}
+// Tile of a show: cover with counter of unplayed episodes and video badge, title, author; click opens it, right click the menu
+function showTile(s) {
+  const tile = h('div', { class: 'tile', onclick: () => go({ name: 'show', id: s.id }), oncontextmenu: (ev) => { ev.preventDefault(); showMenu(s, ev.clientX, ev.clientY); } },
+    cover(s.image_url, ''), h('div', { class: 't' }, s.title), h('div', { class: 'a' }, s.author || ' '));
+  const c = tile.firstChild;
+  if (s.unplayed > 0) c.append(h('span', { class: 'dot' }, s.unplayed > 99 ? '99+' : s.unplayed));
+  if (s.is_video) c.append(h('span', { class: 'vid', html: icon('video', 12) }));
+  return tile;
+}
+// Notice shown when nothing is subscribed yet
+const emptyLibrary = () => h('div', { class: 'empty' }, ic('shows', 44), h('h3', null, t('empty.lib')), t('empty.libSub'), SET.discoverOn === false ? null : h('div', { style: 'margin-top:16px' }, h('button', { class: 'btn', onclick: () => go({ name: 'discover' }) }, t('empty.discover'))));
+
+// home = 'Listen now' · shows = show overview · latest/saved/downloads/queue = episode lists · show = show page · discover = search/charts
+const VIEWS = {
+  // Start page: 'Continue listening' (started episodes) and new unplayed episodes
+  async home() {
+    const page = h('div', { class: 'page' }, pageHead(t('nav.home')));
+    main.append(page);
+    if (!state.shows.length) { page.append(emptyLibrary()); return; }
+    const cont = await api.eps.range({ kind: 'continue' }, 0, 12);
+    if (cont.length) {
+      page.append(h('h2', { class: 'sec' }, t('v.continue')));
+      page.append(h('div', { class: 'hscroll' }, cont.map((e) => h('div', { class: 'card', onclick: () => playEpisode(e.id) },
+        cover(e.image_url || e.show_image), h('div', { class: 'tile' }, h('div', { class: 't' }, e.title), h('div', { class: 'a' }, e.show_title)),
+        h('div', { class: 'bar' }, h('i', { style: `width:${Math.min(100, (e.position / (e.duration || 1)) * 100)}%` }))))));
+    }
+    page.append(h('h2', { class: 'sec' }, t('v.new')));
+    page.append(episodeList({ kind: 'unplayed' }, { empty: h('div', { class: 'empty' }, t('v.uptodate')) }));
+  },
+
+  // Show overview with filter bar. draw() draws the grid according to the current filter, bar() builds the filter bar, changed() = save + update both.
+  async shows() {
+    const sub = h('span', { class: 'sub' });
+    const page = h('div', { class: 'page' }, h('div', { class: 'page-h' }, h('h1', null, t('nav.shows')), sub));
+    main.append(page);
+    if (!state.shows.length) { sub.textContent = t('shows.count', { n: 0 }); page.append(emptyLibrary()); return; }
+    pruneFilter();
+    const barHost = h('div', { class: 'fbar' }), gridHost = h('div');
+    page.append(barHost, gridHost);
+    let vl = null;
+    const draw = () => {
+      if (vl) { vl.destroy(); state.lists = state.lists.filter((x) => x !== vl); vl = null; }
+      gridHost.replaceChildren();
+      const list = state.shows.filter(showPasses).sort(SHOW_SORTS[showSort]);
+      sub.textContent = list.length === state.shows.length ? t('shows.count', { n: list.length }) : t('shows.shown', { n: list.length, total: state.shows.length });
+      if (!list.length) { gridHost.append(h('div', { class: 'empty' }, t('shows.noMatch'), h('div', { style: 'margin-top:14px' }, h('button', { class: 'btn sec', onclick: () => { resetFilter(); bar(); draw(); } }, t('flt.reset'))))); return; }
+      vl = new VList({ scroller: main, source: new ArraySource(list), grid: { minW: 160, text: 44, gap: 18 }, render: (s) => showTile(s) });
+      state.lists.push(vl); vl.mount(gridHost);
+    };
+    const changed = () => { saveFilter(); bar(); draw(); };
+    const bar = () => {
+      barHost.replaceChildren();
+      const f = state.filter;
+      const chip = (label, opts, selected) => filterChip(label, opts, selected, changed);
+      const langs = filterLangs(), cats = filterCats();
+      if (langs.length > 1) barHost.append(chip(t('flt.lang'), langs, f.langs));
+      if (cats.length > 1) barHost.append(chip(t('flt.cat'), cats, f.cats));
+      barHost.append(pillSelect(t('flt.upd'), ['any', '24h', '7d', '1m', '2m', '6m', '1y', 'old'].map((k) => [k, t('flt.' + k)]), f.upd, (v) => { f.upd = v; changed(); }));
+      barHost.append(h('label', { class: 'fsel chk' }, h('input', { type: 'checkbox', ...(f.unplayed ? { checked: '' } : {}), onchange: (ev) => { f.unplayed = ev.target.checked; changed(); } }), t('flt.unplayed')));
+      if (filterActive()) barHost.append(h('button', { class: 'link', onclick: () => { resetFilter(); changed(); } }, t('flt.reset')));
+      // the sort order comes last: it is placed at the right edge, away from the filter options
+      barHost.append(sortSelect([['nameAsc', 'sort.nameAsc'], ['nameDesc', 'sort.nameDesc'], ['updAsc', 'sort.updAsc'], ['updDesc', 'sort.updDesc']], showSort,
+        (v) => { showSort = v; try { localStorage.setItem('showSort', v); } catch {} draw(); }));
+    };
+    bar(); draw();
+  },
+
+  // Latest episodes of all subscriptions
+  async latest() {
+    main.append(h('div', { class: 'page' }, pageHead(t('nav.latest')), episodeList({ kind: 'latest' }, { empty: h('div', { class: 'empty' }, t('latest.none')) })));
+  },
+  // Saved episodes
+  async saved() {
+    main.append(h('div', { class: 'page' }, pageHead(t('nav.saved')), episodeList({ kind: 'saved' }, { empty: h('div', { class: 'empty' }, ic('bookmark', 40), h('h3', null, t('saved.none')), t('saved.sub')) })));
+  },
+  // Downloads: running and waiting downloads first (with the progress ring), then the downloaded episodes; with count and storage usage
+  // and a filter bar (podcast, language, category, played state), all in the same style. The bar offers only podcasts/languages/categories
+  // that occur among the downloads; a podcast, language or category chip is hidden if there is just one value, and the played state chip
+  // appears only if played and unplayed downloads exist at the same time.
+  async downloads() {
+    const [u, dlShows, pc] = await Promise.all([api.dl.usage(), api.dl.shows(), api.dl.playedCounts()]);
+    const f = state.dlFilter;
+    const langs = [...new Set(dlShows.map((s) => s.language).filter(Boolean))].map((c) => [c, langName(c)]).sort((a, b) => a[1].localeCompare(b[1], LOC));
+    const cats = [...new Set(dlShows.flatMap(showCats))].map((c) => [c, c]).sort((a, b) => a[1].localeCompare(b[1], LOC));
+    const pods = dlShows.map((s) => [s.id, s.title]);
+    // The played filter makes sense only if there are played and unplayed episodes at the same time
+    const hasBoth = pc.played > 0 && pc.unplayed > 0;
+    if (!Array.isArray(f.played)) f.played = []; // (an older stored filter had a text here)
+    keepOnly(f.played, (x) => hasBoth && (x === 'played' || x === 'unplayed'));
+    // Drop selections that no longer exist (e.g. all downloads of a podcast were deleted)
+    keepOnly(f.shows, (x) => pods.length > 1 && pods.some((p) => p[0] === x));
+    keepOnly(f.langs, (x) => langs.length > 1 && langs.some((l) => l[0] === x));
+    keepOnly(f.cats, (x) => cats.length > 1 && cats.some((c) => c[0] === x));
+    const barHost = h('div', { class: 'fbar' }), listHost = h('div');
+    const reset = () => { for (const a of [f.shows, f.langs, f.cats, f.played]) a.length = 0; changed(); };
+    const draw = () => {
+      disposeView();
+      const none = dlFilterActive()
+        ? h('div', { class: 'empty' }, t('dl.noMatch'), h('div', { style: 'margin-top:14px' }, h('button', { class: 'btn sec', onclick: reset }, t('flt.reset'))))
+        : h('div', { class: 'empty' }, ic('download', 40), h('h3', null, t('dl.none')), t('dl.noneSub'));
+      listHost.replaceChildren(episodeList({ kind: 'downloads', showIds: f.shows, langs: f.langs, cats: f.cats, played: f.played, sort: dlSort }, { empty: none }));
+    };
+    const bar = () => {
+      barHost.replaceChildren();
+      if (pods.length > 1) barHost.append(filterChip(t('flt.show'), pods, f.shows, changed));
+      if (langs.length > 1) barHost.append(filterChip(t('flt.lang'), langs, f.langs, changed));
+      if (cats.length > 1) barHost.append(filterChip(t('flt.cat'), cats, f.cats, changed));
+      if (hasBoth) barHost.append(filterChip(t('dl.state'), [['played', t('dl.stPlayed')], ['unplayed', t('dl.stUnplayed')]], f.played, changed));
+      if (dlFilterActive()) barHost.append(h('button', { class: 'link', onclick: reset }, t('flt.reset')));
+      barHost.append(sortSelect(DL_SORT_KEYS, dlSort, (v) => { dlSort = v; try { localStorage.setItem('dlSort', v); } catch {} draw(); }));
+    };
+    function changed() { saveDlFilter(); bar(); draw(); }
+    main.append(h('div', { class: 'page' },
+      pageHead(t('nav.downloads'), u.n ? t('info.epsCount', { n: u.n }) + ' · ' + fmtBytes(u.bytes) : '', h('button', { class: 'btn sec', onclick: () => api.dl.openFolder() }, t('dl.folder'))),
+      barHost, listHost));
+    bar(); draw();
+  },
+  // Queue 'Up next'
+  async queue() {
+    const page = h('div', { class: 'page' }, pageHead(t('nav.queue'), '', h('button', { class: 'btn sec', onclick: async () => { await api.queue.clear(); } }, t('q.clear'))),
+      episodeList({ kind: 'queue' }, { empty: h('div', { class: 'empty' }, ic('queue', 40), h('h3', null, t('q.empty')), t('q.emptySub')) }));
+    main.append(page);
+  },
+
+  // Show page: header with cover, description and actions (subscribe, refresh, auto-download, mark all as played) and the episode list with a filter field
+  async show(route) {
+    const s = await api.shows.get(route.id);
+    if (!s) return VIEWS.shows();
+    const subscribed = !!s.subscribed;
+    const desc = h('div', { class: 'desc' }, sanitize(s.description));
+    const more = h('button', { class: 'more', onclick: () => { desc.classList.toggle('open'); more.textContent = desc.classList.contains('open') ? t('show.less') : t('show.more'); } }, t('show.more'));
+    let scopeQ = '';
+    const listHost = h('div');
+    const draw = () => { disposeView(); listHost.replaceChildren(episodeList({ kind: 'show', showId: s.id, q: scopeQ }, { showName: false })); };
+    const filter = h('input', { class: 'filter', placeholder: t('show.filter'), type: 'search' });
+    let ft; filter.addEventListener('input', () => { clearTimeout(ft); ft = setTimeout(() => { scopeQ = filter.value.trim(); draw(); }, 200); });
+    const subBtn = h('button', { class: 'btn' + (subscribed ? ' sec' : '') }, subscribed ? t('show.subscribed') : t('show.subscribe'));
+    subBtn.onclick = async () => {
+      if (subscribed) await api.shows.unsubscribe(s.id);
+      else {
+        const r = await api.shows.subscribeId(s.id);
+        if (r && r.duplicate) { toast(t('dupe.already', { t: r.title || s.title })); await loadShows(); updateBadges(); go({ name: 'show', id: r.showId }, { replace: true }); return; }
+      }
+      await loadShows(); updateBadges(); go({ name: 'show', id: s.id }, { replace: true });
+    };
+    const auto = h('label', { class: 'toggle' }, h('input', { type: 'checkbox', ...(s.auto_download ? { checked: '' } : {}), onchange: (ev) => { api.shows.setAuto(s.id, ev.target.checked); toast(ev.target.checked ? t('show.autoOn') : t('show.autoOff')); } }), t('show.auto'));
+    const page = h('div', { class: 'page' },
+      state.history.length ? h('button', { class: 'back', onclick: back }, ic('chevron', 16), t('show.back')) : null,
+      h('div', { class: 'show-head' }, cover(s.image_url),
+        h('div', { style: 'flex:1;min-width:0' }, h('h1', null, s.title), h('div', { class: 'au' }, [s.author, showCats(s)[0]].filter(Boolean).join(' · ')), desc, more,
+          h('div', { class: 'btns' }, subBtn,
+            h('button', { class: 'btn sec', onclick: async () => { toast(t('show.refreshing')); try { await api.shows.refresh(s.id); toast(t('show.refreshed')); } catch (e) { toast(t('show.error', { e: e.message })); } } }, ic('refresh', 16), t('show.refresh')),
+            subscribed ? auto : null,
+            subscribed ? h('button', { class: 'btn sec', onclick: async () => { await api.shows.markAllPlayed(s.id); } }, t('show.markAll')) : null))),
+      h('div', { class: 'page-h', style: 'margin-top:8px' }, h('h2', { class: 'sec', style: 'margin:0' }, t('show.eps', { n: s.ep_count })), h('span', { class: 'grow' }), filter),
+      listHost);
+    main.append(page);
+    draw();
+  },
+
+  // Discover: without a search text the top charts (200 at most, per country and category), with a search text the search results
+  // (200 at most), with a pasted feed URL the option to subscribe to it directly. The results are shown in a virtual grid. The bar offers
+  // the country, the category (charts: chosen on the server, search: a filter of the results), 'hide subscribed' and the sort order.
+  // A subscribed podcast is dimmed and marked on its cover; right click opens a menu (subscribe/unsubscribe, information, do not suggest again).
+  async discover(route) {
+    const q = (route.q || '').trim();
+    const page = h('div', { class: 'page' }, pageHead(q ? `“${q}”` : t('nav.discover'), '\u00a0'));
+    main.append(page);
+    if (/^https?:\/\//i.test(q)) {
+      page.querySelector('.sub').remove();
+      page.append(h('div', { class: 'empty' }, h('h3', null, t('disc.addFeed')), q, h('div', { style: 'margin-top:16px' }, h('button', { class: 'btn', onclick: async (ev) => {
+        ev.target.disabled = true; try { const r = await api.shows.subscribe(q); await loadShows(); updateBadges(); if (r.duplicate) toast(t('dupe.added', { t: r.title })); go({ name: 'show', id: r.showId }); } catch (e) { toast(t('disc.feedErr', { e: e.message })); ev.target.disabled = false; } } }, t('show.subscribe')))));
+      return;
+    }
+    const D = state.disc, sub = page.querySelector('.sub');
+    const barHost = h('div', { class: 'fbar' }), gridHost = h('div');
+    page.append(barHost, gridHost);
+    let results = [], vl = null;
+    const countryNow = () => D.country || SET.country || 'de';
+    // Tile of a result; click opens the show (a preview is loaded if it is not subscribed), right click opens the menu
+    const resTile = (r) => {
+      const tile = h('div', { class: 'tile' + (r.showId ? ' subd' : ''), onclick: async () => {
+        if (r.showId) { go({ name: 'show', id: r.showId }); return; }
+        toast(t('disc.loadShow')); try { const id = await api.shows.preview(r.feedUrl); go({ name: 'show', id }); } catch (e) { toast(t('disc.feedErr', { e: e.message })); }
+      }, oncontextmenu: (ev) => { ev.preventDefault(); resMenu(r, ev.clientX, ev.clientY); } },
+      cover(r.image), h('div', { class: 't' }, r.title), h('div', { class: 'a' }, r.author || ' '));
+      if (r.showId) tile.firstChild.append(h('span', { class: 'subbadge', title: t('show.subscribed'), html: icon('check', 12) }));
+      return tile;
+    };
+    // After the subscription state of a result changed: redraw its tile (or the whole grid if subscribed ones are hidden)
+    const refreshTile = (r) => { if (D.hideSub) draw(); else if (vl) vl.redrawWhere((x) => x === r); };
+    // Context menu of a result: subscribe or unsubscribe (top), information, do not suggest again
+    function resMenu(r, x, y) {
+      popup(x, y, [
+        r.showId
+          ? { label: t('disc.unsub'), icon: 'trash', run: async () => { await api.shows.unsubscribe(r.showId); r.showId = null; await loadShows(); updateBadges(); toast(t('sm.unsubDone', { t: r.title })); refreshTile(r); } }
+          : { label: t('disc.sub'), icon: 'plus', run: async () => {
+            try { const res = await api.shows.subscribe(r.feedUrl); r.showId = res.showId; await loadShows(); updateBadges(); toast(res.duplicate ? t('dupe.added', { t: r.title }) : t('disc.added', { t: r.title })); refreshTile(r); }
+            catch (e) { toast(t('disc.feedErr', { e: e.message })); } } },
+        '-',
+        { label: t('sm.info'), icon: 'info', run: async () => {
+          try { let id = r.showId; if (!id) { toast(t('disc.loadShow')); id = await api.shows.preview(r.feedUrl); } openShowInfo(id); } catch (e) { toast(t('disc.feedErr', { e: e.message })); } } },
+        { label: t('disc.block'), icon: 'close', run: async () => { await api.discover.block(r.feedUrl, r.title); results = results.filter((x2) => x2 !== r); toast(t('disc.blocked')); bar(); draw(); } },
+      ]);
+    }
+    // Draws the grid: apply the filters (hide subscribed, categories of a search) and the sort order
+    function draw() {
+      if (vl) { vl.destroy(); state.lists = state.lists.filter((x) => x !== vl); vl = null; }
+      gridHost.replaceChildren();
+      const list = results.filter((r) => !(D.hideSub && r.showId) && !(q && D.cats.length && !r.genreIds.some((g) => D.cats.includes(g)))).sort(DISC_SORTS[D.sort] || DISC_SORTS.rank);
+      sub.textContent = list.length === results.length ? t('disc.count', { n: list.length }) : t('shows.shown', { n: list.length, total: results.length });
+      if (!list.length) { gridHost.append(h('div', { class: 'empty' }, results.length ? t('shows.noMatch') : t('disc.none'))); return; }
+      vl = new VList({ scroller: main, source: new ArraySource(list), grid: { minW: 160, text: 44, gap: 18 }, render: (r) => resTile(r) });
+      state.lists.push(vl); vl.mount(gridHost);
+    }
+    // The bar: country, category, hide subscribed (left) and the sort order (right)
+    function bar() {
+      barHost.replaceChildren();
+      const countries = [...new Set([...DISC_COUNTRIES, countryNow()])].map((c) => [c, regionName(c)]).sort((x, y) => x[1].localeCompare(y[1], LOC));
+      barHost.append(pillSelect(t('disc.country'), countries, countryNow(), (v) => { D.country = v; saveDisc(); load(); }));
+      if (!q) barHost.append(pillSelect(t('flt.cat'), [[0, t('disc.allCats')], ...genreOpts(DISC_GENRES)], D.genre, (v) => { D.genre = +v; saveDisc(); load(); }));
+      else {
+        const ids = DISC_GENRES.filter((g) => results.some((r) => r.genreIds.includes(g)));
+        keepOnly(D.cats, (x) => ids.includes(x));
+        if (ids.length > 1) barHost.append(filterChip(t('flt.cat'), genreOpts(ids), D.cats, () => { saveDisc(); bar(); draw(); }));
+      }
+      barHost.append(h('label', { class: 'fsel chk' }, h('input', { type: 'checkbox', ...(D.hideSub ? { checked: '' } : {}), onchange: (ev) => { D.hideSub = ev.target.checked; saveDisc(); draw(); } }), t('disc.hideSub')));
+      barHost.append(sortSelect(DISC_SORT_KEYS, D.sort, (v) => { D.sort = v; saveDisc(); draw(); }));
+    }
+    // Loads the charts / search results from the main process (again after the country or the chart category changed)
+    async function load() {
+      if (vl) { vl.destroy(); state.lists = state.lists.filter((x) => x !== vl); vl = null; }
+      gridHost.replaceChildren(h('div', { class: 'empty' }, t('disc.loading')));
+      try { results = await (q ? api.search.query(q, { country: countryNow() }) : api.search.top({ country: countryNow(), genre: D.genre })); }
+      catch (e) {
+        gridHost.replaceChildren(h('div', { class: 'empty' }, h('h3', null, t('disc.noConn')), String(e.message || e), h('div', { style: 'margin-top:12px;font-size:13px' }, t('disc.hint')),
+          h('div', { style: 'margin-top:14px' }, h('button', { class: 'btn sec', onclick: load }, t('disc.retry')))));
+        return;
+      }
+      bar(); draw();
+    }
+    bar();
+    await load();
+  },
+};
+
+// Player: playback, progress, speed, sleep timer, video stage, media keys
+/* ================= Player ================= */
+// Frequently used controls of the player
+const el = { play: $('#p-play'), back: $('#p-back'), fwd: $('#p-fwd'), scrub: $('#scrub'), cur: $('#t-cur'), rem: $('#t-rem'), speed: $('#p-speed'), vol: $('#vol'),
+  sleep: $('#p-sleep'), video: $('#p-video'), queue: $('#p-queue'), stage: $('#stage') };
+setIcon(el.play, 'play', 28);
+setIcon(el.sleep, 'moon', 20); setIcon(el.video, 'video', 22); setIcon(el.queue, 'queue', 22);
+setIcon('#ico-search', 'search', 16); setIcon('#ico-vol', 'volume', 16);
+setIcon('#stage-full', 'full', 16); setIcon('#stage-close', 'close', 16);
+[el.back, el.fwd, el.play, el.video].forEach((b) => b.setAttribute('disabled', ''));
+// Icon of the skip buttons with the configured number of seconds
+function skipSvg(back, n) {
+  const p = back ? 'M12 5a8 8 0 1 1-7.5 5.2M12 2v6L8 5z' : 'M12 5a8 8 0 1 0 7.5 5.2M12 2v6l4-3z';
+  return `<svg viewBox="0 0 24 24" width="26" height="26"><path ${S} d="${p}"/><text x="12" y="16" font-size="${String(n).length > 2 ? 6.5 : 7.5}" font-weight="700" text-anchor="middle" fill="currentColor" stroke="none">${n}</text></svg>`;
+}
+// Adjust label and tooltip of the skip buttons to the setting
+function updateSkipUI() {
+  el.back.innerHTML = skipSvg(true, SET.skipBack); el.back.title = t('p.back', { n: SET.skipBack });
+  el.fwd.innerHTML = skipSvg(false, SET.skipFwd); el.fwd.title = t('p.fwd', { n: SET.skipFwd });
+}
+// Colors the already filled part of a slider (progress/volume)
+const rangeFill = (inp) => inp.style.setProperty('--v', ((inp.value - inp.min) / (inp.max - inp.min)) * 100 + '%');
+
+// Video stage: 'big' (large picture), 'mini' (small window) or 'off' (hidden). For audio-only episodes it is always hidden.
+function setStageMode(mode) { // 'big' | 'mini' | 'off'
+  state.stageMode = mode;
+  el.stage.classList.remove('big', 'mini', 'hidden');
+  if (mode === 'off' || !state.ep || !state.ep.is_video) el.stage.classList.add('hidden');
+  else el.stage.classList.add(mode);
+  setIcon('#stage-size', mode === 'big' ? 'shrink' : 'expand', 16);
+  el.video.classList.toggle('on', mode !== 'off' && state.ep && state.ep.is_video);
+}
+$('#stage-size').onclick = () => setStageMode(state.stageMode === 'big' ? 'mini' : 'big');
+$('#stage-close').onclick = () => setStageMode('off');
+$('#stage-full').onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else el.stage.requestFullscreen(); };
+el.video.onclick = () => setStageMode(state.stageMode === 'off' ? 'big' : 'off');
+media.addEventListener('dblclick', () => $('#stage-full').click());
+media.addEventListener('click', () => togglePlay());
+
+// Starts an episode (or pauses/resumes if it is already loaded). First saves position and listening time of the previous episode,
+// then sets source and last position and removes the episode from the queue.
+async function playEpisode(id, { autostart = true } = {}) {
+  if (state.ep && state.ep.id === id) { if (autostart) togglePlay(); return; }
+  const e = await api.eps.get(id);
+  if (!e) return;
+  saveProgress(true); listenTick = 0; flushListen();
+  autoDeleteIfPlayed(); // the previous episode may have become played
+  state.ep = e;
+  state.ep.saved = !!e.saved;
+  state.needsReload = false; state.lastTime = 0;
+  media.src = mediaSrc(e);
+  media.playbackRate = state.speed;
+  const start = e.played ? 0 : Math.max(0, e.position - (e.position > 10 ? 2 : 0));
+  media.addEventListener('loadedmetadata', () => { if (start > 0 && Number.isFinite(media.duration) && start < media.duration - 5) media.currentTime = start; }, { once: true });
+  try { localStorage.setItem('lastEp', String(id)); } catch {}
+  if (state.queueIds.has(id)) { queueRemove(id, true); }
+  updateNowPlaying();
+  setStageMode(e.is_video ? 'big' : 'off');
+  [el.back, el.fwd, el.play].forEach((b) => b.removeAttribute('disabled'));
+  if (e.is_video) el.video.removeAttribute('disabled'); else el.video.setAttribute('disabled', '');
+  if (autostart) media.play().catch((err) => toast(t('play.fail', { e: err.message || err })));
+  refreshRows();
+}
+// Redraw all visible rows (e.g. when the playback state changes)
+const refreshRows = () => state.lists.forEach((l) => l.redrawWhere(() => true));
+// Source of an episode: the downloaded file (podiverse-media://), otherwise the address from the feed (streaming)
+const mediaSrc = (e) => (e.dl_state === 'done' ? `podiverse-media://f/${e.id}` : e.audio_url);
+// Recovery: after a connection loss the media element stays in an error state. Set the source again and resume at the last position.
+function reloadSource(autostart) {
+  const e = state.ep; if (!e) return;
+  const resumeAt = Math.max(state.lastTime || 0, Number.isFinite(media.currentTime) ? media.currentTime : 0, e.position || 0);
+  state.needsReload = false;
+  media.src = mediaSrc(e);
+  media.playbackRate = state.speed;
+  media.addEventListener('loadedmetadata', () => { if (resumeAt > 0 && Number.isFinite(media.duration) && resumeAt < media.duration - 1) media.currentTime = resumeAt; }, { once: true });
+  if (autostart) media.play().catch((err) => { state.needsReload = true; toast(t('play.noConn')); });
+}
+// Play/pause. If the media element is unusable after an error, the source is reloaded.
+function togglePlay() {
+  if (!state.ep) return;
+  if (!media.paused) { media.pause(); return; }
+  if (state.needsReload || media.error || media.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) { reloadSource(true); return; }
+  media.play().catch(() => reloadSource(true));
+}
+// When the internet connection returns and playback had been interrupted, it resumes automatically
+window.addEventListener('online', () => { if (state.needsReload && state.wasPlaying) { state.wasPlaying = false; reloadSource(true); toast(t('play.restored')); } });
+// Updates title display, cover, system controls (media keys/lock screen) and the window title ('Podcast - Episode')
+function updateNowPlaying() {
+  const e = state.ep;
+  $('#np-title').textContent = e ? e.title : t('np.none');
+  $('#np-sub').textContent = e ? e.show_title : ' ';
+  $('#stage-title').textContent = e ? e.title : '';
+  const a = $('#np-art'); a.replaceChildren();
+  if (e && (e.image_url || e.show_image)) a.append(h('img', { src: art(e.image_url || e.show_image), alt: '' }));
+  if ('mediaSession' in navigator && e) {
+    const src = e.image_url || e.show_image;
+    navigator.mediaSession.metadata = new MediaMetadata({ title: e.title, artist: e.show_title, album: e.show_title, artwork: src ? [{ src: art(src), sizes: '480x480', type: 'image/jpeg' }] : [] });
+  }
+  const full = e ? `${e.show_title || ''}${e.show_title ? ' – ' : ''}${e.title}` : 'Podiverse';
+  document.title = full; api.setTitle(full);
+}
+// Listening time for the statistics: measured in real time (so not doubled at higher speed) and reported to the main process in batches
+let listenAcc = 0, listenTick = 0;
+// Reports the collected listening time of the current episode and resets the counter
+function flushListen() {
+  if (listenAcc >= 1 && state.ep && SET.stats !== false) api.stats.add(state.ep.id, listenAcc);
+  listenAcc = 0;
+}
+// The playback position is saved at most every 5 seconds (unless forced, e.g. on pause)
+let lastSave = 0;
+// Saves position/duration of the episode; shortly before the end (last 8 s for episodes longer than 1 minute) it counts as completely heard
+function saveProgress(force, played) {
+  const e = state.ep; if (!e || !Number.isFinite(media.duration)) return;
+  const now = Date.now();
+  if (!force && now - lastSave < 5000) return;
+  lastSave = now;
+  // An episode counts as played when it ended, when the last 8 seconds are reached (episodes longer than a minute), or when at least 90 %
+  // were played and less than 90 seconds are left
+  const left = media.duration - media.currentTime;
+  const done = played || (media.duration > 60 && left < 8) || (media.currentTime >= media.duration * 0.9 && left < 90);
+  api.eps.progress(e.id, media.currentTime, media.duration, done);
+  e.position = done ? 0 : media.currentTime; e.duration = e.duration || Math.round(media.duration);
+  // afterPlay: the episode became played during this playback -> its download may be deleted as soon as playback stops (see autoDeleteIfPlayed)
+  if (done) { if (!e.played) e.afterPlay = true; e.played = 1; } else e.afterPlay = false;
+}
+// With the setting 'delete after playing' the download of the current episode is deleted when playback has stopped (pause, end or
+// switching to another episode) after the episode became played during this playback. The main process checks the setting and the keep mark.
+// (It is not done while the episode is still playing, because the player still reads the file.)
+function autoDeleteIfPlayed() {
+  const e = state.ep;
+  if (e && e.afterPlay && e.dl_state === 'done') { e.afterPlay = false; api.dl.afterPlayed(e.id); }
+}
+// scrubbing = the user is currently dragging the progress slider (then do not follow automatically)
+let scrubbing = false;
+// Updates the time displays (elapsed / remaining) and the progress slider
+function paintTime() {
+  const d = media.duration, t = media.currentTime;
+  el.cur.textContent = fmtClock(t);
+  el.rem.textContent = Number.isFinite(d) ? '-' + fmtClock(d - t) : (state.ep && state.ep.duration ? '-' + fmtClock(state.ep.duration - t) : '0:00');
+  if (!scrubbing && Number.isFinite(d) && d > 0) { el.scrub.value = (t / d) * 1000; rangeFill(el.scrub); }
+}
+// Events of the media element: timeupdate (running playback: count listening time, remember position, update display),
+// play/pause (icon, saving, report listening time), error (connection lost -> remember and show a notice), ended (episode finished)
+media.addEventListener('timeupdate', () => {
+  if (!media.paused && SET.stats !== false) { const n = performance.now(); if (listenTick && n - listenTick < 3000) listenAcc += (n - listenTick) / 1000; listenTick = n; if (listenAcc >= 15) flushListen(); } if (media.currentTime > 0) state.lastTime = media.currentTime; paintTime(); saveProgress(false); });
+media.addEventListener('durationchange', paintTime);
+media.addEventListener('play', () => { listenTick = 0; setIcon(el.play, 'pause', 28); if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing'; refreshRows(); });
+media.addEventListener('pause', () => { listenTick = 0; flushListen(); setIcon(el.play, 'play', 28); saveProgress(true); autoDeleteIfPlayed(); if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused'; refreshRows(); });
+// Error (e.g. connection loss): remember that the source has to be reloaded and inform the user; pressing Play resumes
+media.addEventListener('error', () => {
+  if (!state.ep) return;
+  state.wasPlaying = !media.paused || state.wasPlaying;
+  state.needsReload = true;
+  saveProgress(true);
+  setIcon(el.play, 'play', 28);
+  toast(t('play.interrupted'));
+});
+media.addEventListener('playing', () => { state.wasPlaying = false; });
+// Episode finished: mark as played and - if present - start the next episode from the queue (unless the sleep timer 'at end of episode' is set)
+media.addEventListener('ended', async () => {
+  listenTick = 0; flushListen();
+  saveProgress(true, true);
+  patchEpisode(state.ep.id, { played: 1, position: 0 });
+  autoDeleteIfPlayed();
+  if (state.sleep === 'end') { setSleep(null); return; }
+  const next = await api.queue.pop();
+  if (next) { state.queueIds.delete(next); state.ep = null; playEpisode(next); } else { setIcon(el.play, 'play', 28); }
+});
+// Controls: play, skip buttons, progress slider, volume
+el.play.onclick = togglePlay;
+// Jumps by s seconds (negative = back), limited to start/end
+const seekBy = (s) => { if (state.ep && Number.isFinite(media.duration)) media.currentTime = Math.min(media.duration, Math.max(0, media.currentTime + s)); };
+el.back.onclick = () => seekBy(-SET.skipBack); el.fwd.onclick = () => seekBy(SET.skipFwd);
+el.scrub.addEventListener('pointerdown', () => { scrubbing = true; });
+el.scrub.addEventListener('input', () => { rangeFill(el.scrub); if (Number.isFinite(media.duration)) el.cur.textContent = fmtClock((el.scrub.value / 1000) * media.duration); });
+el.scrub.addEventListener('change', () => { if (Number.isFinite(media.duration)) media.currentTime = (el.scrub.value / 1000) * media.duration; scrubbing = false; });
+// The volume is saved when it is changed
+el.vol.addEventListener('input', () => { media.volume = +el.vol.value; rangeFill(el.vol); try { localStorage.setItem('vol', el.vol.value); } catch {} });
+// Restore the saved volume and speed (in the browser storage, convenience only)
+try { const v = localStorage.getItem('vol'); if (v != null) { el.vol.value = v; media.volume = +v; } const sp = parseFloat(localStorage.getItem('speed')); if (sp) state.speed = sp; } catch {}
+rangeFill(el.vol); rangeFill(el.scrub);
+// Speed as text, e.g. '1.5x' (decimal separator depends on the language)
+const fmtSpeed = (s) => numFmt.format(s) + '×';
+// Menu for choosing the playback speed (0.25x to 2x)
+el.speed.onclick = (ev) => {
+  const r = el.speed.getBoundingClientRect();
+  popup(r.left - 40, r.top - 300, [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((s) => ({ label: fmtSpeed(s) + (s === state.speed ? '  ✓' : ''), run: () => { state.speed = s; media.playbackRate = s; el.speed.textContent = fmtSpeed(s); try { localStorage.setItem('speed', s); } catch {} } })));
+};
+// After a source has loaded the browser resets the speed - apply it again here
+media.addEventListener('loadedmetadata', () => { media.playbackRate = state.speed; });
+
+// Sleep timer: pauses after n minutes or at the end of the episode ('end')
+let sleepTimer = null;
+// Set/clear (null) the timer and confirm
+function setSleep(v) {
+  clearTimeout(sleepTimer); state.sleep = v; el.sleep.classList.toggle('on', !!v);
+  if (typeof v === 'number') sleepTimer = setTimeout(() => { media.pause(); setSleep(null); toast(t('sleep.fired')); }, v * 60000);
+  if (v) toast(v === 'end' ? t('sleep.setEnd') : t('sleep.setMin', { n: v }));
+}
+// Menu for the sleep timer
+el.sleep.onclick = () => {
+  const r = el.sleep.getBoundingClientRect();
+  popup(r.left - 80, r.top - 250, [{ label: t('sleep.off'), run: () => setSleep(null) }, ...[5, 15, 30, 45, 60].map((m) => ({ label: t('sleep.min', { n: m }), run: () => setSleep(m) })), { label: t('sleep.end'), run: () => setSleep('end') }]);
+};
+// The 'Up next' button opens the queue
+el.queue.onclick = () => go({ name: 'queue' });
+
+// Media keys/system controls (Media Session API): play, pause, skip
+// (the handlers below make the media keys and the operating system controls work)
+if ('mediaSession' in navigator) {
+  const ms = navigator.mediaSession;
+  ms.setActionHandler('play', () => media.play());
+  ms.setActionHandler('pause', () => media.pause());
+  ms.setActionHandler('seekbackward', () => seekBy(-SET.skipBack));
+  ms.setActionHandler('seekforward', () => seekBy(SET.skipFwd));
+  ms.setActionHandler('previoustrack', () => seekBy(-SET.skipBack));
+  ms.setActionHandler('nexttrack', () => seekBy(SET.skipFwd));
+  ms.setActionHandler('seekto', (d) => { media.currentTime = d.seekTime; });
+}
+// Keyboard shortcuts: space = play/pause, left/right arrow = skip back/forward (not in input fields and sliders)
+document.addEventListener('keydown', (e) => {
+  if (/INPUT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.type !== 'range' && document.activeElement.type !== 'checkbox') return;
+  if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+  else if (e.code === 'ArrowLeft' && !e.target.matches('input[type=range]')) seekBy(-SET.skipBack);
+  else if (e.code === 'ArrowRight' && !e.target.matches('input[type=range]')) seekBy(SET.skipFwd);
+});
+// On closing, still save the position and listening time
+window.addEventListener('beforeunload', () => { saveProgress(true); flushListen(); });
+
+// Queue 'Up next'
+/* ================= Queue ================= */
+// Insert an episode at the front (next=true) or the back of the queue
+async function queueAdd(id, next) { await api.queue.add(id, next); state.queueIds.add(id); toast(next ? t('queue.next') : t('queue.added')); }
+// Remove an episode from the queue (silent: without a message)
+async function queueRemove(id, silent) { await api.queue.remove(id); state.queueIds.delete(id); if (!silent) toast(t('queue.removed')); }
+
+// Events from the main process: data changes, downloads, update progress
+/* ================= Events from the main process ================= */
+// Counter behind 'Shows' in the sidebar
+function updateBadges() {
+  const n = state.shows.length;
+  const b = $('#bd-shows'); if (b) b.textContent = n || '';
+}
+// The main process reports data changes in batches. Afterwards reload the data and refresh the view (scroll position is kept);
+// detail pages and 'Discover' are not rebuilt so that input is not lost.
+let changeTimer;
+api.on('data:changed', () => {
+  clearTimeout(changeTimer);
+  changeTimer = setTimeout(async () => {
+    await Promise.all([loadShows(), queueRefresh()]); updateBadges();
+    const r = state.route && state.route.name;
+    // reload views that contain lists; do not disturb detail pages and Discover
+    if (['home', 'shows', 'latest', 'saved', 'downloads', 'queue'].includes(r)) { const top = main.scrollTop; await go(state.route, { replace: true }); main.scrollTop = top; }
+    else if (r === 'show') state.lists.forEach((l) => { l.source.ver++; l.source.pages.clear(); l.source.pending.clear(); l.source.init().then(() => l.layout()); });
+  }, 300);
+});
+// Download state of an episode has changed (waiting / downloading / done / error)
+api.on('dl:state', (d) => {
+  if (d.state && d.state !== 'done') state.dl.set(d.id, { ...state.dl.get(d.id), ...d }); else state.dl.delete(d.id);
+  patchEpisode(d.id, { dl_state: d.state === 'done' ? 'done' : d.state });
+  if (d.state === 'done') toast(t('toast.dlDone'));
+  if (d.state === 'error') toast(t('toast.dlFail'));
+});
+// Download progress: only update the progress ring (no rebuild of the list)
+api.on('dl:progress', (d) => {
+  const cur = state.dl.get(d.id) || { state: 'downloading' };
+  Object.assign(cur, d); state.dl.set(d.id, cur);
+  const pct = d.total ? Math.round((d.received / d.total) * 100) : 0;
+  document.querySelectorAll(`[data-dl="${d.id}"] .ring`).forEach((r) => { r.style.setProperty('--p', pct); r.classList.toggle('ind', !d.total); });
+});
+// Progress of the full update ('Refreshing 3/20...') in the sidebar
+api.on('refresh:state', (s) => {
+  $('#refresh-state').textContent = s.running ? t('refresh.state', { done: s.done, total: s.total }) : '';
+});
+
+/* ================= Sidebar buttons ================= */
+// 'Refresh all' updates every subscribed podcast (progress arrives via 'refresh:state'); the other buttons are wired up in the sections below
+$('#btn-refresh').onclick = () => { api.shows.refresh(null); };
+/* ================= OPML import / export ================= */
+
+// Does a podcast pass the selection filter? Mirrors passesFilter() in main.js.
+// filter = null means "everything"; otherwise { langs, cats } where '' stands for "unknown" (no language / no category).
+// A podcast passes if its language is selected and at least one of its categories is selected.
+const passesFilter = (language, cats, filter) => !filter
+  || (filter.langs.includes(language || '') && (cats.length ? cats : ['']).some((c) => filter.cats.includes(c)));
+
+// Selection dialog shared by OPML export and import.
+//  - The option "All" is checked at the start and stands directly under the heading; while it is checked, every language and category is checked too.
+//  - Unchecking a single language/category unchecks "All"; checking every entry again checks "All" again.
+//  - Unchecking "All" clears every language and category.
+// Options: title/hint/summary = texts, items = [{ language, cats }] (one per podcast on offer), countKey = translation key of the
+// "n of total" line, goLabel = text of the confirm button, onGo(filter) = called with the filter (null = everything),
+// onCancel = called when the dialog is dismissed with the cancel button or the close button,
+// failed = optional [{ url, title }]: podcasts that could not be loaded; they are listed in a collapsible section under the summary,
+// onRetry(progress, isOpen) = optional async function behind the "check again" link next to that section; progress({ done, total }) reports its
+// progress and isOpen() tells whether this dialog is still on screen (the user may close it while the check is running). It returns true if it took over (it opened an updated dialog, or the import was cancelled meanwhile) and false if nothing changed.
+function openSelectionDialog({ title, hint, summary, failed, onRetry, items, countKey, goLabel, onGo, onCancel }) {
+  closeOverlay();
+  // Collect the options and how many podcasts belong to each; '' stands for "unknown"
+  const langCount = new Map(), catCount = new Map();
+  for (const it of items) {
+    const l = it.language || '';
+    langCount.set(l, (langCount.get(l) || 0) + 1);
+    for (const c of new Set(it.cats.length ? it.cats : [''])) catCount.set(c, (catCount.get(c) || 0) + 1);
+  }
+  // Options sorted by label, "unknown" last
+  const options = (map, label) => [...map].map(([v, n]) => ({ v, n, label: v === '' ? t('info.langNone') : label(v) }))
+    .sort((a, b) => (a.v === '') - (b.v === '') || a.label.localeCompare(b.label, LOC));
+  const dims = [
+    { key: 'langs', title: t('flt.lang'), opts: options(langCount, langName) },
+    { key: 'cats', title: t('flt.cat'), opts: options(catCount, (c) => c) },
+  ];
+  // Current selection: everything is selected at the start
+  const sel = { langs: new Set(dims[0].opts.map((o) => o.v)), cats: new Set(dims[1].opts.map((o) => o.v)) };
+  const boxes = []; // all option checkboxes, so that "All" can set them in bulk
+  const isAll = () => dims.every((d) => d.opts.every((o) => sel[d.key].has(o.v)));
+  const currentFilter = () => (isAll() ? null : { langs: [...sel.langs], cats: [...sel.cats] });
+  const dismiss = () => { closeOverlay(); if (onCancel) onCancel(); };
+
+  const allBox = h('input', { type: 'checkbox', checked: '' });
+  const count = h('div', { class: 'ro' });
+  let busy = false; // true while the failed podcasts are checked again (the import must not start meanwhile)
+  const goBtn = h('button', { class: 'btn', onclick: () => { const f = currentFilter(); closeOverlay(); onGo(f); } }, goLabel);
+  // Re-sync "All", the counter and the confirm button with the current selection
+  const update = () => {
+    const f = currentFilter();
+    allBox.checked = isAll();
+    const n = items.filter((it) => passesFilter(it.language, it.cats, f)).length;
+    count.textContent = t(countKey, { n, total: items.length });
+    goBtn.disabled = busy || n === 0;
+  };
+  // "All" checked -> select everything, unchecked -> clear everything
+  allBox.onchange = () => {
+    for (const d of dims) sel[d.key] = new Set(allBox.checked ? d.opts.map((o) => o.v) : []);
+    boxes.forEach((cb) => { cb.checked = allBox.checked; });
+    update();
+  };
+  // One list of checkboxes (languages or categories) with the number of podcasts per entry
+  const list = (d) => h('div', { class: 'explist' }, h('h3', null, d.title),
+    h('div', { class: 'expbox' }, d.opts.map((o) => {
+      const cb = h('input', { type: 'checkbox', checked: '', onchange: (ev) => { if (ev.target.checked) sel[d.key].add(o.v); else sel[d.key].delete(o.v); update(); } });
+      boxes.push(cb);
+      return h('label', { class: 'chk-i' }, cb, `${o.label} (${o.n})`);
+    })));
+  // "Check again": loads the podcasts that could not be imported once more; on success the dialog is rebuilt with the new lists and numbers
+  const recheck = h('button', { class: 'link-btn', onclick: async () => {
+    busy = true; recheck.disabled = true; update();
+    const took = await onRetry((d) => { recheck.textContent = t('imp.rechecking', d); }, () => sheet.isConnected);
+    if (took) return;
+    busy = false; recheck.disabled = false; recheck.textContent = t('imp.recheck'); update();
+    toast(t('imp.stillFailed'));
+  } }, t('imp.recheck'));
+  const sheet = h('div', { class: 'sheet export' },
+    h('button', { class: 'icon-btn x', title: t('set.close'), onclick: dismiss, html: icon('close', 18) }),
+    h('h2', null, title),
+    h('label', { class: 'chk-i all' }, allBox, t('sel.all')),
+    h('div', { class: 'set-ver left' }, hint),
+    summary ? h('div', { class: 'ro' }, summary) : null,
+    // Collapsible list with the names of the podcasts that cannot be imported (the full address is shown as a tooltip)
+    failed && failed.length ? h('div', { class: 'failrow' },
+      h('details', { class: 'faillist' }, h('summary', null, t('imp.failedList', { n: failed.length })),
+        h('ul', null, failed.map((f) => h('li', { title: f.url }, f.title)))),
+      onRetry ? recheck : null) : null,
+    h('div', { class: 'expcols' }, dims.filter((d) => d.opts.length).map(list)),
+    count,
+    h('div', { class: 'btns end' }, h('button', { class: 'btn sec', onclick: dismiss }, t('info.cancel')), goBtn));
+  overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) dismiss(); } }, sheet));
+  update();
+}
+
+// Export: ask what to export, then let the main process write the file and report the number of podcasts.
+async function runExport(filter) {
+  const n = await api.opml.export(filter);
+  if (n) toast(t('opml.exportedN', { n }));
+}
+function openExportDialog() {
+  openSelectionDialog({
+    title: t('exp.title'), hint: t('exp.hint'),
+    items: state.shows.map((s) => ({ language: s.language || '', cats: showCats(s) })),
+    countKey: 'exp.count', goLabel: t('exp.go'), onGo: runExport,
+  });
+}
+$('#btn-export').onclick = openExportDialog;
+
+// Import: pick a file, analyse its feeds (progress dialog), let the user choose what to import, then subscribe.
+// Podcasts that are already subscribed are never added again (the main process checks this at every step).
+async function startImport() {
+  const p = await api.opml.pick();
+  if (!p) return; // file dialog cancelled
+  if (p.error || !p.unique) { toast(t('imp.invalid')); return; }
+  // Progress dialog while the main process downloads every feed once to learn its language and categories
+  closeOverlay();
+  const text = h('div', { class: 'ro' }, t('imp.analyzing', { done: 0, total: p.unique }));
+  const bar = h('i', { style: 'width:0%' });
+  const off = api.on('opml:progress', (d) => { text.textContent = t(d.retry ? 'imp.retrying' : 'imp.analyzing', d); bar.style.width = (d.done / d.total) * 100 + '%'; });
+  const progressSheet = h('div', { class: 'sheet-back' }, h('div', { class: 'sheet export' },
+    h('h2', null, t('imp.title')), text, h('div', { class: 'tb', style: 'margin:12px 0' }, bar),
+    h('div', { class: 'btns end' }, h('button', { class: 'btn sec', onclick: () => { api.opml.cancel(); closeOverlay(); } }, t('info.cancel')))));
+  overlay.append(progressSheet);
+  const r = await api.opml.analyze();
+  off();
+  if (!r || r.cancelled) return;
+  // The progress dialog was closed meanwhile (Escape / click outside): do not pop up the selection dialog, cancel the import
+  if (!progressSheet.isConnected) { api.opml.cancel(); return; }
+  showSelection(r);
+}
+// Shows the selection dialog for an analysis result r = { total, dup, fail, failed, items } and handles the import when confirmed.
+// The "check again" link repeats the analysis for the failed podcasts; if that changes anything, the dialog is shown again with updated numbers
+// (the selection is reset to "All" then, because new languages/categories may have appeared).
+function showSelection(r) {
+  openSelectionDialog({
+    title: t('imp.title'), hint: t('imp.hint'), summary: [t('imp.sumNew', { n: r.items.length }), t('imp.sumDup', { n: r.dup }), t('imp.sumFail', { n: r.fail })].join(' · '), failed: r.failed,
+    onRetry: async (progress, isOpen) => {
+      const off = api.on('opml:progress', progress);
+      let r2;
+      try { r2 = await api.opml.retry(); } finally { off(); }
+      if (!r2 || r2.cancelled) return true; // the import was cancelled meanwhile
+      if (!isOpen()) { api.opml.cancel(); return true; } // the dialog was closed meanwhile: do not bring it back
+      if (r2.items.length === r.items.length && r2.fail === r.fail && r2.dup === r.dup) return false; // nothing changed
+      showSelection(r2);
+      return true;
+    },
+    items: r.items, countKey: 'imp.count', goLabel: t('imp.go'), onCancel: () => api.opml.cancel(),
+    onGo: async (filter) => {
+      // The subscriptions are created in the background after the dialog is closed, and the shows only appear in the overview
+      // once everything is done. A hint in the sidebar (with progress) tells the user that the import is still working.
+      const hint = $('#import-state');
+      hint.textContent = t('imp.running', { done: 0, total: 1 });
+      const stop = api.on('opml:progress', (d) => { if (d.run) hint.textContent = t('imp.running', d); });
+      let res;
+      try { res = await api.opml.run(filter); } finally { stop(); }
+      if (!res) { hint.textContent = ''; return; }
+      hint.textContent = t('imp.finishing');
+      toast(t('opml.result', { ok: res.ok, total: res.total }) + (res.dup ? t('opml.dup', { n: res.dup }) : '') + (res.fail ? t('opml.fail', { n: res.fail }) : '') + (res.skipped ? t('opml.skipped', { n: res.skipped }) : ''));
+      try { await loadShows(); updateBadges(); await go({ name: 'shows' }); } finally { hint.textContent = ''; }
+    },
+  });
+}
+$('#btn-import').onclick = startImport;
+/* ================= Search ================= */
+// Search: after a 450 ms pause while typing (or immediately with Enter) switch to the 'Discover' view
+let st;
+// Goes to the search results (or, for a web address, to the page for adding that feed). With 'Discover' switched off only web addresses are accepted.
+function goSearch(v) {
+  v = v.trim();
+  if (!v || (SET.discoverOn === false && !isFeedUrl(v))) return;
+  go({ name: 'discover', q: v }, { replace: state.route && state.route.name === 'discover' });
+}
+$('#search').addEventListener('input', (e) => { clearTimeout(st); const v = e.target.value; st = setTimeout(() => goSearch(v), 450); });
+$('#search').addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(st); goSearch(e.target.value); } });
+
+// Podcast information: window for viewing and editing the details of a show
+/* ================= Podcast information ================= */
+// Languages offered in the info window (plus the one given in the feed)
+const LANG_CODES = ['af', 'ar', 'bg', 'ca', 'cs', 'cy', 'da', 'de', 'el', 'en', 'es', 'et', 'eu', 'fa', 'fi', 'fr', 'ga', 'gl', 'he', 'hi', 'hr', 'hu', 'id', 'is', 'it', 'ja', 'ko', 'lt', 'lv', 'mk', 'ms', 'nl', 'no', 'pl', 'pt', 'ro', 'ru', 'sk', 'sl', 'sq', 'sr', 'sv', 'th', 'tr', 'uk', 'vi', 'zh'];
+// Date in the UI language; '-' if unknown
+const fmtFull = (ms) => (ms ? new Intl.DateTimeFormat(LOC, { dateStyle: 'medium' }).format(new Date(ms)) : '–');
+// Info window: editable are name, publisher, description, copyright, categories (comma separated), language and auto-download;
+// feed URL, episode counts and dates are read-only. If something was changed manually, 'Reset to feed information' appears.
+async function openShowInfo(id) {
+  const i = await api.shows.info(id); if (!i) return;
+  closeOverlay();
+  const inp = (value, extra) => h('input', { class: 'inp', type: 'text', value: value || '', ...extra });
+  const name = inp(i.title), pub = inp(i.author), copy = inp(i.copyright), cats = inp(i.cats.join(', '), { placeholder: t('info.catsHint') });
+  const desc = h('textarea', { class: 'inp', rows: '6' }); desc.value = i.description || '';
+  const codes = [...new Set([...LANG_CODES, ...(i.language ? [i.language] : [])])].map((c) => [c, langName(c)]).sort((a, b) => a[1].localeCompare(b[1], LOC));
+  const lang = h('select', { class: 'sel inp' }, [h('option', { value: '' }, t('info.langNone')), ...codes.map(([c, n]) => h('option', { value: c, ...(c === i.language ? { selected: '' } : {}) }, n))]);
+  const auto = h('input', { type: 'checkbox', ...(i.auto_download ? { checked: '' } : {}) });
+  const fld = (label, ctl) => h('div', { class: 'fld' }, h('label', null, label), ctl);
+  const ro = (label, text) => fld(label, h('div', { class: 'ro' }, text));
+  // Save: sends the input to the main process and updates the display
+  const save = async () => {
+    await api.shows.update(i.id, { title: name.value, author: pub.value, description: desc.value, copyright: copy.value, cats: cats.value.split(','), language: lang.value, auto_download: auto.checked });
+    closeOverlay(); await loadShows(); updateBadges(); toast(t('info.saved'));
+    if (state.route && ['shows', 'show'].includes(state.route.name)) rerender();
+  };
+  const sheet = h('div', { class: 'sheet info' },
+    h('button', { class: 'icon-btn x', title: t('set.close'), onclick: closeOverlay, html: icon('close', 18) }),
+    h('div', { class: 'top' }, cover(i.image_url), h('div', { class: 'grow' }, fld(t('info.name'), name), fld(t('info.publisher'), pub))),
+    fld(t('info.desc'), desc), fld(t('info.copyright'), copy),
+    ro(t('info.url'), i.feed_url),
+    ro(t('info.eps'), t('info.epsCount', { n: i.ep_count }) + ', ' + t('info.epsUnplayed', { n: i.unplayed })),
+    fld(t('info.cats'), cats), fld(t('info.lang'), lang),
+    h('div', { class: 'two' }, ro(t('info.updated'), fmtFull(i.latest)), ro(t('info.subscribed'), fmtFull(i.added_at))),
+    h('label', { class: 'set-check' }, auto, t('info.auto')),
+    h('div', { class: 'btns end' },
+      i.edited ? h('button', { class: 'btn sec reset', onclick: async (ev) => {
+        ev.target.disabled = true;
+        try { await api.shows.resetInfo(i.id); closeOverlay(); await loadShows(); updateBadges(); toast(t('info.resetDone')); if (state.route && ['shows', 'show'].includes(state.route.name)) rerender(); }
+        catch (e) { ev.target.disabled = false; toast(t('show.error', { e: e.message })); }
+      } }, t('info.reset')) : null,
+      h('button', { class: 'btn sec', onclick: closeOverlay }, t('info.cancel')), h('button', { class: 'btn', onclick: save }, t('info.save'))));
+  overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
+}
+
+// Statistics window (listening time, episodes/podcasts heard, top 5). The calculation happens in the main process (stats:get).
+/* ================= Statistics ================= */
+// Selectable periods (translation key 'stats.<name>')
+const STAT_PERIODS = ['7d', '14d', '1m', '6m', '1y', 'all'];
+// Duration in hours/minutes (also 0 min)
+function fmtDur(sec) {
+  const m = Math.round(sec / 60);
+  return m >= 60 ? `${Math.floor(m / 60)} ${t('uh')}${m % 60 ? ' ' + (m % 60) + ' ' + t('um') : ''}` : `${m} ${t('um')}`;
+}
+// Shows the statistics window for the period 'period'; the period is chosen via a drop-down
+async function openStats(period = '7d') {
+  const d = await api.stats.get(period); if (!d) return;
+  closeOverlay();
+  const tile = (label, value) => h('div', { class: 'stat' }, h('div', { class: 'sv' }, value), h('div', { class: 'sl' }, label));
+  const top = (title, rows) => h('div', { class: 'top5' }, h('h3', null, title), rows.length ? rows.map((r) => h('div', { class: 'tr' },
+    h('div', { class: 'tn' }, r.title || r.name), h('div', { class: 'tb' }, h('i', { style: `width:${Math.max(3, (r.seconds / rows[0].seconds) * 100)}%` })), h('div', { class: 'tv' }, fmtDur(r.seconds)))) : h('div', { class: 'ro' }, '–'));
+  const sheet = h('div', { class: 'sheet stats' },
+    h('button', { class: 'icon-btn x', title: t('set.close'), onclick: closeOverlay, html: icon('close', 18) }),
+    h('h2', null, t('stats.title')),
+    h('select', { class: 'sel period', onchange: (ev) => openStats(ev.target.value) }, STAT_PERIODS.map((k) => h('option', { value: k, ...(k === period ? { selected: '' } : {}) }, t('stats.' + k)))),
+    h('div', { class: 'stat-grid' }, tile(t('stats.time'), fmtDur(d.seconds)), tile(t('stats.avg'), fmtDur(d.avg)), tile(t('stats.eps'), numFmt.format(d.episodes)), tile(t('stats.pods'), numFmt.format(d.podcasts))),
+    d.seconds > 0 ? [top(t('stats.topShows'), d.topShows), top(t('stats.topCats'), d.topCats)] : h('div', { class: 'ro center' }, t('stats.none')),
+    h('div', { class: 'set-ver' }, t('stats.note')));
+  overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
+}
+$('#btn-stats').onclick = () => openStats('7d');
+// 'Discover' switched on/off in the settings: the sidebar entry is shown or hidden and the search field is switched between search and feed URL entry
+function applyDiscoverUI() {
+  // without 'Discover' the search field stays, but only accepts feed URLs (see goSearch) - its placeholder says so
+  const si = $('#search'); si.dataset.ph = SET.discoverOn === false ? 'search.phUrl' : 'search.ph'; si.placeholder = t(si.dataset.ph);
+  buildNav(); highlightNav(); updateBadges();
+}
+// Show the statistics button only if statistics are enabled in the settings
+const applyStatsUI = () => $('#btn-stats').classList.toggle('hidden', SET.stats === false);
+
+// Settings: SET mirrors the settings from the main process (settings.json); saveSetting() stores changes there
+/* ================= Settings ================= */
+// Selection values of the skip distances (seconds) and update intervals
+const SKIP_OPTS = [5, 10, 15, 30, 45, 60, 90, 120];
+const INTERVAL_KEYS = ['never', '1h', '6h', '12h', '1d', '1w'];
+// Current settings (initial values, overwritten with the stored ones at startup)
+let SET = { dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, systemLangs: [] };
+const ACCENT_KEYS = ['purple', 'blue', 'teal', 'green', 'orange', 'red', 'pink'];
+// Button color: sets data-accent on the <html> element; the matching colors are in styles.css
+function applyAccent() { document.documentElement.dataset.accent = SET.accent || 'teal'; }
+// Applies the language: choose dictionary (system language or fixed choice), relabel fixed texts, skip buttons, sidebar etc.
+function applyLang() {
+  setLang(SET.lang === 'auto' ? systemLang(SET.systemLangs) : SET.lang);
+  applyStatic();
+  el.speed.textContent = fmtSpeed(state.speed);
+  updateSkipUI();
+  updateNowPlaying();
+  applyStatsUI(); applyDiscoverUI(); // (applyDiscoverUI also rebuilds the sidebar)
+  $('#refresh-state').textContent = '';
+}
+// Stores a change in the main process and adopts the confirmed values
+async function saveSetting(patch) { SET = { ...SET, ...(await api.settings.set(patch)) }; }
+// Settings window with four tabs; changes take effect immediately:
+//   Interface: language, appearance (system/light/dark), button color
+//   Podcasts:  update interval, update at startup, 'Discover' on/off, the podcasts hidden from 'Discover' (reset button, only while 'Discover' is on and there are any)
+//   Downloads: download folder and parallelism, delete downloads after playing
+//   Other:     skip distances, statistics
+// Open tab of the settings window ('ui' = interface, 'pod' = podcasts, 'dl' = downloads, 'misc' = other)
+let settingsTab = 'ui';
+async function openSettings() {
+  const hiddenN = await api.discover.blockedCount(); // podcasts the user excluded from 'Discover'
+  closeOverlay();
+  const sel = (value, options, onchange) => {
+    const s = h('select', { class: 'sel', onchange: (ev) => onchange(ev.target.value) }, options.map(([v, label]) => h('option', { value: v, ...(String(v) === String(value) ? { selected: '' } : {}) }, label)));
+    return s;
+  };
+  const sysName = I18N[systemLang(SET.systemLangs)]._name;
+  const row = (label, ctl) => h('div', { class: 'set-row' }, h('label', { class: 'set-l' }, label), ctl);
+  const seg = h('div', { class: 'seg' }, [['auto', 'set.themeAuto'], ['light', 'set.themeLight'], ['dark', 'set.themeDark']].map(([v, k]) =>
+    h('button', { class: v === SET.theme ? 'on' : '', onclick: async () => { await saveSetting({ theme: v }); openSettings(); } }, t(k))));
+  // The settings are divided into tabs; settingsTab remembers the open tab (the window is rebuilt after many changes)
+  const panel = (id, ...kids) => h('div', { class: 'set-panel' + (settingsTab === id ? '' : ' hidden'), 'data-tab': id }, kids);
+  const tabBar = h('div', { class: 'tabs', role: 'tablist' }, [['ui', 'set.tabUi'], ['pod', 'set.tabPodcasts'], ['dl', 'nav.downloads'], ['misc', 'set.tabMisc']].map(([id, key]) =>
+    h('button', { class: settingsTab === id ? 'on' : '', role: 'tab', onclick: (ev) => {
+      settingsTab = id;
+      tabBar.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === ev.currentTarget));
+      sheet.querySelectorAll('.set-panel').forEach((p) => p.classList.toggle('hidden', p.dataset.tab !== id));
+    } }, t(key))));
+  const sheet = h('div', { class: 'sheet set', role: 'dialog' },
+    h('button', { class: 'icon-btn x', title: t('set.close'), onclick: closeOverlay, html: icon('close', 18) }),
+    h('h2', null, t('set.title')),
+    tabBar,
+    // Tab 'Interface': language, appearance, button color
+    panel('ui',
+      row(t('set.lang'), sel(SET.lang, [['auto', t('set.langAuto', { l: sysName })], ...LANG_ORDER.map((c) => [c, I18N[c]._name])], async (v) => { await saveSetting({ lang: v }); applyLang(); rerender(); openSettings(); })),
+      row(t('set.theme'), seg),
+      row(t('set.accent'), h('div', { class: 'swatches' }, ACCENT_KEYS.map((k) => h('button', { class: 'sw' + (k === SET.accent ? ' on' : ''), 'data-accent': k, title: t('acc.' + k), 'aria-label': t('acc.' + k), onclick: async () => { await saveSetting({ accent: k, accentChosen: true }); applyAccent(); openSettings(); } }))))),
+    // Tab 'Podcasts': update interval, update at startup, 'Discover' on/off, hidden podcasts (reset only while 'Discover' is on and there are any)
+    panel('pod',
+      row(t('set.upd'), sel(SET.interval, INTERVAL_KEYS.map((k) => [k, t('set.upd' + k[0].toUpperCase() + k.slice(1))]), (v) => saveSetting({ interval: v }))),
+      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.onStart ? { checked: '' } : {}), onchange: (ev) => saveSetting({ onStart: ev.target.checked }) }), t('set.onStart')),
+      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.discoverOn !== false ? { checked: '' } : {}), onchange: async (ev) => {
+        await saveSetting({ discoverOn: ev.target.checked }); applyDiscoverUI();
+        if (state.route && state.route.name === 'discover' && SET.discoverOn === false && !isFeedUrl(state.route.q)) go({ name: 'home' }, { replace: true });
+        openSettings();
+      } }), t('set.discover')),
+      hiddenN && SET.discoverOn !== false ? row(t('set.hidden', { n: hiddenN }), h('button', { class: 'btn sec sm', onclick: async () => { await api.discover.unblockAll(); openSettings(); } }, t('flt.reset'))) : null),
+    // Tab 'Downloads': download folder, parallel downloads, delete after playing
+    panel('dl',
+      row(t('set.dlDir'), h('div', { class: 'dirctl' },
+        h('span', { class: 'dirp', title: SET.dlDirNow || '' }, SET.downloadDir || t('set.dlDefault')),
+        h('button', { class: 'btn sec sm', onclick: async () => {
+          const r = await api.settings.pickDir(t('set.dlDir'));
+          if (r && r.error) toast(t('set.dlErr'));
+          else if (r && r.settings) { SET = { ...SET, ...r.settings }; openSettings(); }
+        } }, t('set.dlChoose')),
+        SET.downloadDir ? h('button', { class: 'btn sec sm', onclick: async () => { await saveSetting({ downloadDir: '' }); openSettings(); } }, t('flt.reset')) : null)),
+      row(t('set.dlPar'), sel(SET.dlParallel, [1, 2, 3, 4, 5].map((n) => [n, String(n)]), (v) => saveSetting({ dlParallel: +v }))),
+      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.autoDeleteDl ? { checked: '' } : {}), onchange: (ev) => saveSetting({ autoDeleteDl: ev.target.checked }) }), t('set.autoDelete'))),
+    // Tab 'Other': skip distances and statistics
+    panel('misc',
+      row(t('set.skipBack'), sel(SET.skipBack, SKIP_OPTS.map((n) => [n, t('set.sec', { n })]), async (v) => { await saveSetting({ skipBack: +v }); updateSkipUI(); })),
+      row(t('set.skipFwd'), sel(SET.skipFwd, SKIP_OPTS.map((n) => [n, t('set.sec', { n })]), async (v) => { await saveSetting({ skipFwd: +v }); updateSkipUI(); })),
+      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.stats !== false ? { checked: '' } : {}), onchange: async (ev) => { await saveSetting({ stats: ev.target.checked }); applyStatsUI(); } }), t('set.stats'))),
+    h('div', { class: 'set-ver' }, 'Podiverse ' + (SET.version || '')));
+  overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
+}
+// The gear at the top right opens the settings
+$('#btn-settings').onclick = openSettings;
+setIcon('#btn-settings', 'gear', 20);
+
+// Program start: load settings, apply language/color, load data, open the start view (start page, or 'Discover' without subscriptions)
+// and restore the last played episode in a paused state
+(async function init() {
+  try { SET = { ...SET, ...(await api.settings.get()) }; } catch {}
+  applyAccent(); applyLang();
+  await Promise.all([loadShows(), queueRefresh()]);
+  (await api.dl.active()).forEach((d) => state.dl.set(d.id, d));
+  updateBadges();
+  await go({ name: state.shows.length || SET.discoverOn === false ? 'home' : 'discover' }, { replace: true });
+  // restore the last played episode (paused)
+  try { const last = Number(localStorage.getItem('lastEp')); if (last) playEpisode(last, { autostart: false }); } catch {}
+})();

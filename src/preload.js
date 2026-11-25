@@ -1,0 +1,37 @@
+'use strict';
+// Preload script: the only bridge between the UI (renderer/) and the main process (main.js).
+// The UI runs without Node privileges in a sandbox; it can only call the functions exposed here
+// (window.podiverse.*). Each function sends a request to the handler of the same name in main.js and returns a promise.
+const { contextBridge, ipcRenderer } = require('electron');
+
+// Creates a function that calls the IPC channel 'ch' with arbitrary arguments
+const inv = (ch) => (...a) => ipcRenderer.invoke(ch, ...a);
+
+// Interface 'window.podiverse': platform (operating system), shows (shows/subscriptions), search (search/charts), eps (episodes),
+// queue, dl (downloads), opml (import in steps / export), stats (listening statistics), setTitle (window title),
+// settings, openExternal (link in the browser) and on (subscribe to events from the main process)
+contextBridge.exposeInMainWorld('podiverse', {
+  platform: process.platform,
+  shows: {
+    list: inv('shows:list'), get: inv('shows:get'), preview: inv('shows:preview'), subscribe: inv('shows:subscribe'),
+    subscribeId: inv('shows:subscribeId'), unsubscribe: inv('shows:unsubscribe'), setAuto: inv('shows:setAuto'),
+    refresh: inv('shows:refresh'), latestEp: inv('shows:latestEp'), info: inv('shows:info'), update: inv('shows:update'), resetInfo: inv('shows:resetInfo'), markAllPlayed: inv('shows:markAllPlayed'),
+  },
+  search: { query: inv('search:query'), top: inv('search:top') },
+  eps: { count: inv('eps:count'), range: inv('eps:range'), get: inv('eps:get'), progress: inv('eps:progress'), setPlayed: inv('eps:setPlayed'), setSaved: inv('eps:setSaved'), setKeep: inv('eps:setKeep') },
+  queue: { ids: inv('queue:ids'), add: inv('queue:add'), remove: inv('queue:remove'), clear: inv('queue:clear'), pop: inv('queue:pop') },
+  dl: { start: inv('dl:start'), cancel: inv('dl:cancel'), remove: inv('dl:remove'), active: inv('dl:active'), openFolder: inv('dl:openFolder'), shows: inv('dl:shows'), playedCounts: inv('dl:playedCounts'), afterPlayed: inv('dl:afterPlayed'), usage: inv('dl:usage') },
+  opml: { pick: inv('opml:pick'), analyze: inv('opml:analyze'), retry: inv('opml:retry'), cancel: inv('opml:cancel'), run: inv('opml:run'), export: inv('opml:export') },
+  discover: { block: inv('discover:block'), blockedCount: inv('discover:blockedCount'), unblockAll: inv('discover:unblockAll') },
+  stats: { add: inv('stats:add'), get: inv('stats:get') },
+  setTitle: inv('title:set'),
+  settings: { get: inv('settings:get'), set: inv('settings:set'), pickDir: inv('settings:pickDir') },
+  openExternal: inv('open:external'),
+  // Receive events from the main process. Only the channels listed here are allowed. Returns: function to unsubscribe.
+  on(channel, cb) {
+    if (!['data:changed', 'dl:state', 'dl:progress', 'refresh:state', 'opml:progress'].includes(channel)) return () => {};
+    const f = (_e, d) => cb(d);
+    ipcRenderer.on(channel, f);
+    return () => ipcRenderer.removeListener(channel, f);
+  },
+});

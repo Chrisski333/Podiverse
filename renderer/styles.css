@@ -1,0 +1,329 @@
+/* Podiverse - styling of the UI. */
+/* Colors are defined as CSS variables so that light and dark mode (and the selectable button color) only swap the variables: */
+/*   --bg/--bg2/--side  backgrounds (content, cards/menus, sidebar)   --fg/--fg2  text and secondary text */
+/*   --line  thin lines   --hover  hover surface   --card  surfaces of buttons/cards   --player  background of the player bar */
+/*   --accent  accent color for text/icons   --fill  accent color for filled surfaces with white text (sufficient contrast!)   --track  slider tracks */
+/* Light mode = the defaults here, dark mode = the block below. The program tells Electron (nativeTheme) which mode applies */
+/* (system/light/dark); 'color-scheme' makes input fields and scroll bars match. */
+:root {
+  --bg: #ffffff; --bg2: #f5f5f7; --side: #ececf0; --fg: #1d1d1f; --fg2: #6e6e73; --line: rgba(0,0,0,.09);
+  --accent: #a23fe0; --accent2: #7b3bf0; --fill: #a23fe0; --track: rgba(0,0,0,.16); --hover: rgba(0,0,0,.05); --card: #f2f2f5; --shadow: 0 8px 30px rgba(0,0,0,.18);
+  --player: rgba(250,250,252,.92);
+  color-scheme: light dark;
+}
+/* Dark mode: overrides the variables */
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #1c1c1e; --bg2: #232326; --side: #262629; --fg: #f5f5f7; --fg2: #98989f; --line: rgba(255,255,255,.1);
+    --accent: #c98aff; --accent2: #9b6bff; --fill: #9444d8; --track: rgba(255,255,255,.22); --hover: rgba(255,255,255,.07); --card: #2c2c2f; --shadow: 0 8px 30px rgba(0,0,0,.5); --player: rgba(40,40,44,.92); }
+}
+/* Basics: uniform box model, no margin/scrolling at document level (only the main area scrolls), system font */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--fg);
+  font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", system-ui, Roboto, Ubuntu, sans-serif; -webkit-font-smoothing: antialiased; }
+/* Buttons without the default border/background; visible focus ring for keyboard use */
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+svg { display: block; }
+/* Helper classes: .grow fills free space, .hidden hides */
+.grow { flex: 1; }
+.hidden { display: none !important; }
+
+/* Overall layout: grid of sidebar (240 px) + main area and below it the player (84 px) */
+#app { display: grid; grid-template-columns: 240px 1fr; grid-template-rows: 1fr 84px; height: 100vh; }
+/* Sidebar with search, navigation and functions at the bottom */
+#sidebar { grid-row: 1 / 2; background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 14px 12px; overflow: hidden; }
+/* macOS: the free area at the top of the sidebar is used to drag the window */
+.mac #sidebar .drag { height: 28px; -webkit-app-region: drag; }
+.search { position: relative; margin-bottom: 14px; }
+.search svg { position: absolute; left: 9px; top: 8px; color: var(--fg2); }
+#search { width: 100%; height: 32px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); padding: 0 10px 0 32px; font: inherit; }
+#nav { flex: 1; overflow-y: auto; }
+/* Navigation entries: .on = current view (filled with the accent color), .badge = counter on the right */
+.nav-h { font-size: 12px; font-weight: 600; color: var(--fg2); margin: 18px 8px 6px; }
+.nav-i { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border-radius: 8px; font-size: 14px; text-align: left; }
+.nav-i svg { color: var(--accent); flex: none; }
+.nav-i:hover { background: var(--hover); }
+.nav-i.on { background: var(--fill); color: #fff; }
+.nav-i.on svg { color: #fff; }
+.nav-i .badge { margin-left: auto; font-size: 12px; opacity: .7; }
+/* Bottom buttons of the sidebar (refresh all, statistics, OPML) and progress display */
+.side-foot { display: flex; flex-direction: column; gap: 2px; padding-top: 8px; border-top: 1px solid var(--line); }
+.link { text-align: left; padding: 4px 10px; font-size: 12px; color: var(--fg2); border-radius: 6px; }
+.link:hover { color: var(--fg); background: var(--hover); }
+#refresh-state { font-size: 12px; color: var(--fg2); padding: 2px 10px; min-height: 18px; }
+/* Hint while an OPML import still runs in the background (empty = hidden) */
+#import-state { font-size: 12px; color: var(--accent); padding: 2px 10px; }
+#import-state:empty { display: none; }
+
+/* Main area: the only scrolling area; .page = page content with margin (room for the gear at the top) */
+#main { grid-column: 2; grid-row: 1; overflow-y: auto; overflow-x: hidden; position: relative; scroll-behavior: auto; }
+.page { padding: 46px 32px 40px; max-width: 1400px; }
+.mac .page { padding-top: 50px; }
+/* Page header (heading + extra text + buttons); h2.sec = sub heading; .empty = notice for empty lists */
+.page-h { display: flex; align-items: baseline; gap: 12px; margin: 0 0 18px; }
+.page-h h1 { font-size: 28px; line-height: 1.15; margin: 0; letter-spacing: -.01em; }
+.page-h .sub { color: var(--fg2); }
+h2.sec { font-size: 19px; margin: 26px 0 12px; display: flex; align-items: center; gap: 8px; }
+.back { color: var(--accent); margin-bottom: 14px; display: inline-flex; align-items: center; gap: 4px; }
+.empty { text-align: center; padding: 70px 20px; color: var(--fg2); }
+.empty h3 { color: var(--fg); font-size: 20px; margin: 10px 0 6px; }
+/* Buttons: .btn = filled (accent color), .btn.sec = subtle */
+.btn { background: var(--fill); color: #fff; border-radius: 8px; padding: 7px 16px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.btn.sec { background: var(--card); color: var(--accent); }
+.btn:hover { filter: brightness(1.08); }
+.btn[disabled] { opacity: .5; pointer-events: none; }
+
+/* Tiles (shows, search results) and the virtual grid/list: entries are positioned absolutely by JavaScript (VList) */
+.vhost { position: relative; }
+.vhost > * { position: absolute; }
+.tile { cursor: pointer; }
+.tile .cover, .cover { width: 100%; aspect-ratio: 1; border-radius: 10px; background: linear-gradient(135deg, #c9a0ff, #7b6bff); object-fit: cover; box-shadow: 0 1px 4px rgba(0,0,0,.2); display: block; position: relative; overflow: hidden; }
+.cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.tile:hover .cover { filter: brightness(.94); }
+.tile .t { font-weight: 600; margin-top: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile .a { color: var(--fg2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Counter of unplayed episodes (round, top right) and video badge (bottom left) on the cover */
+.tile .dot { position: absolute; top: 6px; right: 6px; min-width: 20px; height: 20px; border-radius: 10px; padding: 0 6px; background: var(--fill); color: #fff; font-size: 12px; font-weight: 700; display: grid; place-items: center; }
+.tile .vid { position: absolute; left: 6px; bottom: 6px; background: rgba(0,0,0,.6); color: #fff; border-radius: 4px; padding: 1px 4px; display: flex; }
+/* 'Continue listening': horizontally scrolling cards with a progress bar */
+.hscroll { display: flex; gap: 16px; overflow-x: auto; padding-bottom: 10px; }
+.hscroll .card { flex: none; width: 190px; cursor: pointer; }
+.hscroll .card .bar { height: 3px; background: var(--line); border-radius: 2px; margin-top: 6px; overflow: hidden; }
+.hscroll .card .bar i { display: block; height: 100%; background: var(--accent); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 22px 18px; }
+
+/* Episode row: cover with play overlay (.pl), meta line (.m), title (.tt), snippet (.sn), play button (.pill), progress (.prog), actions (.act) */
+.ep { display: flex; gap: 14px; padding: 12px 8px; border-top: 1px solid var(--line); cursor: default; border-radius: 10px; align-items: flex-start; }
+.ep:hover { background: var(--hover); }
+/* Currently playing episode: slightly tinted with the accent color */
+.ep.now { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.ep .cover { width: 92px; flex: none; }
+.ep .pl { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.28); color: #fff; opacity: 0; transition: opacity .12s; }
+.ep:hover .pl, .ep.now .pl { opacity: 1; }
+.ep .body { flex: 1; min-width: 0; }
+.ep .m { font-size: 12px; color: var(--fg2); text-transform: uppercase; letter-spacing: .02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ep .tt { font-weight: 600; font-size: 15px; margin: 1px 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.ep .tt:hover { text-decoration: underline; }
+.ep .sn { color: var(--fg2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13px; }
+.ep .ft { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+.ep .pill { background: var(--card); color: var(--accent); border-radius: 14px; padding: 3px 12px 3px 8px; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; font-size: 12.5px; }
+.ep .pill:hover { filter: brightness(.95); }
+.ep .prog { width: 54px; height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; }
+.ep .prog i { display: block; height: 100%; background: var(--accent); }
+.ep .act { display: flex; gap: 2px; color: var(--fg2); align-items: center; }
+.ep .act button, .icon-btn { width: 32px; height: 32px; border-radius: 16px; display: grid; place-items: center; }
+.ep .act button:hover, .icon-btn:hover { background: var(--hover); color: var(--fg); }
+.ep.played .tt, .ep.played .sn { opacity: .55; }
+/* Placeholder while the data of a row is still loading */
+.skel { background: linear-gradient(90deg, var(--card), transparent, var(--card)); opacity: .5; height: 12px; border-radius: 6px; margin: 8px 0; }
+/* Download progress ring (--p = percent); .ind = continuous spinning when the size is unknown */
+.ring { --p: 0; width: 22px; height: 22px; border-radius: 50%; background: conic-gradient(var(--accent) calc(var(--p) * 1%), var(--line) 0); display: grid; place-items: center; }
+.ring::after { content: ""; width: 14px; height: 14px; border-radius: 50%; background: var(--bg); }
+.ring.ind { animation: spin 1s linear infinite; --p: 30; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.dl-done { color: var(--accent); }
+
+/* Header of the show page (cover, title, description with 'More', buttons) */
+.show-head { display: flex; gap: 24px; margin-bottom: 20px; }
+.show-head .cover { width: 220px; flex: none; border-radius: 14px; }
+.show-head h1 { font-size: 30px; margin: 4px 0 2px; line-height: 1.15; }
+.show-head .au { color: var(--accent); font-size: 16px; margin-bottom: 10px; }
+.show-head .desc { color: var(--fg2); max-height: 4.2em; overflow: hidden; position: relative; }
+.show-head .desc.open { max-height: none; }
+.show-head .more { color: var(--accent); margin-top: 2px; }
+.show-head .btns { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; align-items: center; }
+.filter { height: 30px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg2); color: var(--fg); padding: 0 10px; font: inherit; width: 220px; }
+.toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--fg2); font-size: 13px; cursor: pointer; }
+
+/* Layer above the UI for context menus and windows (dialogs). Empty = not present. */
+#overlay:empty { display: none; }
+#overlay { position: fixed; inset: 0; z-index: 50; }
+/* Context menu; entries are filled with the accent color on hover */
+.menu { position: fixed; min-width: 210px; background: var(--bg2); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); padding: 5px; z-index: 60; }
+.menu button { display: flex; width: 100%; padding: 6px 10px; border-radius: 6px; gap: 8px; align-items: center; text-align: left; }
+.menu button:hover { background: var(--fill); color: #fff; }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+/* Dimmed background behind a window; .sheet = the window itself (detail, settings, info, statistics, export/import) */
+.sheet-back { position: absolute; inset: 0; background: rgba(0,0,0,.45); display: grid; place-items: center; }
+.sheet { background: var(--bg); width: min(720px, 92vw); max-height: 86vh; overflow: auto; border-radius: 16px; box-shadow: var(--shadow); padding: 24px; position: relative; }
+.sheet .top { display: flex; gap: 18px; }
+.sheet .cover { width: 120px; flex: none; }
+.sheet h2 { margin: 0 0 4px; font-size: 21px; line-height: 1.2; }
+.sheet .show-link { color: var(--accent); cursor: pointer; }
+.sheet .rich { margin-top: 18px; line-height: 1.5; overflow-wrap: anywhere; }
+.sheet .rich a { color: var(--accent); }
+.sheet .rich p { margin: 0 0 .8em; }
+.sheet .x { position: absolute; top: 12px; right: 12px; }
+.sheet .btns { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+/* Toast: short message at the bottom center, fades in and out */
+#toast { position: fixed; bottom: 100px; left: 50%; transform: translateX(-50%); background: #2c2c2e; color: #fff; border: 1px solid rgba(255,255,255,.14); padding: 9px 18px; border-radius: 20px; box-shadow: var(--shadow); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 80; }
+#toast.show { opacity: 1; }
+
+/* Player bar at the bottom: controls on the left, title/progress in the middle, speed, timer, video, queue, volume on the right */
+#player { grid-column: 1 / 3; grid-row: 2; background: var(--player); border-top: 1px solid var(--line); backdrop-filter: blur(30px); display: grid; grid-template-columns: 1fr minmax(380px, 560px) 1fr; align-items: center; padding: 0 18px; gap: 12px; z-index: 5; }
+.p-left, .p-right { display: flex; align-items: center; gap: 6px; }
+.p-right { justify-content: flex-end; }
+.icon-btn { color: var(--fg); }
+.icon-btn.big { width: 44px; height: 44px; border-radius: 22px; }
+.icon-btn.on { color: var(--accent); }
+.icon-btn[disabled] { opacity: .35; pointer-events: none; }
+.pill { background: var(--card); border-radius: 12px; padding: 2px 10px; font-weight: 600; font-size: 12.5px; min-width: 44px; }
+.pill:hover { filter: brightness(.95); }
+.p-center { display: flex; align-items: center; gap: 12px; background: var(--card); border-radius: 10px; padding: 8px 12px 8px 8px; height: 64px; min-width: 0; }
+.np-art { width: 48px; height: 48px; border-radius: 6px; flex: none; overflow: hidden; background: linear-gradient(135deg, #c9a0ff, #7b6bff); }
+.np-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.np-body { flex: 1; min-width: 0; }
+.np-title { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-sub { font-size: 12px; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-scrub { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--fg2); font-variant-numeric: tabular-nums; margin-top: 1px; }
+.np-scrub input { flex: 1; }
+/* Custom look of the sliders (progress, volume): thin track with a filled part (--v), the handle appears on hover */
+input[type=range] { -webkit-appearance: none; appearance: none; height: 14px; background: transparent; cursor: pointer; margin: 0; --v: 0%; }
+input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--fg2) var(--v), var(--track) var(--v)); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4px; border-radius: 50%; background: var(--fg); opacity: 0; transition: opacity .1s; }
+input[type=range]:hover::-webkit-slider-thumb { opacity: 1; }
+#vol { width: 80px; }
+#ico-vol { color: var(--fg2); margin-left: 6px; }
+
+/* Video stage: floating window for video podcasts - .big fills the main area, .mini is a small window at the bottom right, full screen is possible too */
+#stage { position: fixed; z-index: 20; background: #000; border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); display: flex; flex-direction: column; }
+#stage.mini { right: 20px; bottom: 100px; width: 380px; height: 250px; }
+#stage.big { left: 240px; top: 0; right: 0; bottom: 84px; border-radius: 0; }
+#stage.big .stage-bar { padding-right: 56px; }
+#stage:fullscreen { border-radius: 0; }
+#stage video { flex: 1; min-height: 0; width: 100%; background: #000; object-fit: contain; }
+.stage-bar { display: flex; align-items: center; gap: 4px; padding: 4px 8px 4px 12px; background: #151517; color: #eee; font-size: 12.5px; }
+.stage-bar button { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 14px; color: #eee; }
+.stage-bar button:hover { background: rgba(255,255,255,.15); }
+#stage:fullscreen .stage-bar { position: absolute; top: 0; left: 0; right: 0; background: linear-gradient(#000a, transparent); opacity: 0; transition: opacity .2s; z-index: 2; }
+#stage:fullscreen:hover .stage-bar { opacity: 1; }
+#stage.audio-only { display: none; }
+
+/* Narrow windows: hide the volume / shrink the sidebar */
+@media (max-width: 1050px) { #vol, #ico-vol { display: none; } #player { grid-template-columns: auto 1fr auto; } }
+@media (max-width: 820px) { #app { grid-template-columns: 200px 1fr; } #stage.big { left: 200px; } .show-head .cover { width: 150px; } }
+
+/* Settings window and gear button at the top right: rows (.set-row), select boxes (.sel), toggle (.seg), checkboxes (.set-check) */
+#btn-settings { position: fixed; top: 8px; right: 14px; z-index: 30; color: var(--fg2); }
+#btn-settings:hover { color: var(--fg); }
+.mac #btn-settings { top: 10px; }
+.sheet.set { width: min(480px, 92vw); padding: 24px 26px 22px; }
+.sheet.set h2 { margin: 0 0 18px; font-size: 21px; }
+/* Tabs of the settings window: the open tab has an accent-colored underline; the panels have a minimum height so that the window does not jump */
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: -6px 0 6px; flex-wrap: wrap; }
+.tabs button { padding: 8px 12px; color: var(--fg2); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs button:hover { color: var(--fg); }
+.tabs button.on { color: var(--fg); border-bottom-color: var(--fill); font-weight: 600; }
+.set-panel { min-height: 190px; }
+.set-panel > :first-child { border-top: 0; }
+.set-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 11px 0; border-top: 1px solid var(--line); }
+.set-l { font-weight: 600; }
+.sel { background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; height: 32px; padding: 0 8px; font: inherit; max-width: 240px; }
+.seg { display: inline-flex; background: var(--card); border-radius: 9px; padding: 2px; border: 1px solid var(--line); }
+.seg button { padding: 4px 14px; border-radius: 7px; color: var(--fg); }
+.seg button:hover { background: var(--hover); }
+.seg button.on { background: var(--fill); color: #fff; }
+.set-check { display: flex; align-items: center; gap: 10px; padding: 12px 0 4px; border-top: 1px solid var(--line); cursor: pointer; }
+.set-check input { width: 16px; height: 16px; accent-color: var(--fill); }
+.set-ver { margin-top: 14px; font-size: 12px; color: var(--fg2); text-align: right; }
+
+/* Selectable button colors. The values are chosen per light/dark mode so that white text on --fill and text in --accent stay readable. */
+[data-accent="purple"] { --accent: #a23fe0; --fill: #a23fe0; }
+[data-accent="blue"] { --accent: #0a63d6; --fill: #0a63d6; }
+[data-accent="teal"] { --accent: #0b7a75; --fill: #0b7a75; }
+[data-accent="green"] { --accent: #1f7a2e; --fill: #1f7a2e; }
+[data-accent="orange"] { --accent: #b84a00; --fill: #b84a00; }
+[data-accent="red"] { --accent: #c4262e; --fill: #c4262e; }
+[data-accent="pink"] { --accent: #c2185b; --fill: #c2185b; }
+@media (prefers-color-scheme: dark) {
+  [data-accent="purple"] { --accent: #c98aff; --fill: #9444d8; }
+  [data-accent="blue"] { --accent: #6cb0ff; --fill: #1c68d6; }
+  [data-accent="teal"] { --accent: #4fd1c5; --fill: #0b7a75; }
+  [data-accent="green"] { --accent: #5fd16f; --fill: #1f7a2e; }
+  [data-accent="orange"] { --accent: #ffa15c; --fill: #b84a00; }
+  [data-accent="red"] { --accent: #ff7b80; --fill: #d02f37; }
+  [data-accent="pink"] { --accent: #ff7fb0; --fill: #d11f68; }
+}
+/* Color choice in the settings window: round swatches, the chosen one has a ring */
+.swatches { display: flex; gap: 8px; }
+.sw { width: 26px; height: 26px; border-radius: 50%; background: var(--fill); border: 2px solid var(--bg); box-shadow: 0 0 0 1px var(--line); }
+.sw:hover { filter: brightness(1.1); }
+.sw.on { box-shadow: 0 0 0 2px var(--fg); }
+
+/* Filter bar of the show overview (chips, select, checkbox) and drop-down lists with checkboxes */
+.fbar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin: 0 0 20px; }
+.chip { height: 30px; padding: 0 12px; border-radius: 15px; background: var(--card); border: 1px solid var(--line); }
+.chip:hover { filter: brightness(.96); }
+.chip.on { color: var(--accent); border-color: var(--accent); }
+.fsel { display: inline-flex; align-items: center; gap: 8px; color: var(--fg2); font-size: 13px; }
+/* The drop-down menus of the filter bar (last updated, sort order, country, category) are as round as the filter chips; the captions next to them stay plain text */
+.fbar .fsel:not(.chk) .sel { height: 30px; border-radius: 15px; padding: 0 12px; }
+/* The sort order stands at the right edge; if the window is too narrow it moves to a new line (still right-aligned) */
+.fbar .sortsel { margin-left: auto; }
+.fsel.chk { cursor: pointer; }
+.fsel input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--fill); }
+.menu.chklist { max-height: 60vh; overflow: auto; min-width: 230px; }
+.chk-i { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 6px; cursor: pointer; }
+.chk-i:hover { background: var(--hover); }
+.chk-i input { width: 16px; height: 16px; accent-color: var(--fill); }
+/* Discover: a subscribed podcast carries a check mark on its cover */
+.subbadge { position: absolute; top: 8px; left: 8px; width: 22px; height: 22px; border-radius: 50%; background: var(--fill); color: #fff; display: inline-flex; align-items: center; justify-content: center; }
+/* Mark of a download that is kept permanently (shown left of the download button) */
+.keep { color: var(--accent); display: inline-flex; align-items: center; }
+
+/* Info window (input fields .inp, read-only values .ro) and statistics window (tiles .stat, bars .tb) */
+.sheet.info { width: min(660px, 94vw); padding: 24px 26px; }
+.sheet.info .top { gap: 18px; margin-bottom: 4px; }
+.sheet.info .cover { width: 130px; }
+.fld { margin: 0 0 12px; }
+.fld label { display: block; font-size: 12px; font-weight: 600; color: var(--fg2); margin-bottom: 4px; }
+.inp { width: 100%; background: var(--bg2); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font: inherit; resize: vertical; }
+select.inp { height: 32px; padding: 0 8px; max-width: none; }
+.ro { padding: 2px 0; overflow-wrap: anywhere; user-select: text; }
+.ro.center { text-align: center; padding: 26px 0; color: var(--fg2); }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.sheet .btns.end { justify-content: flex-end; margin-top: 16px; }
+.set-check.first { border-top: 0; padding-top: 0; margin-bottom: 8px; }
+.sheet.stats { width: min(620px, 94vw); padding: 24px 26px; }
+.sheet.stats h2 { margin: 0 0 14px; font-size: 21px; }
+.seg.wrap { flex-wrap: wrap; }
+.stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 16px 0 6px; }
+.stat { background: var(--card); border-radius: 12px; padding: 14px 16px; }
+.stat .sv { font-size: 24px; font-weight: 700; letter-spacing: -.01em; }
+.stat .sl { color: var(--fg2); font-size: 12.5px; margin-top: 2px; }
+.top5 h3 { font-size: 15px; margin: 18px 0 8px; }
+.tr { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 4px 0; }
+.tn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tb { height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
+.tb i { display: block; height: 100%; background: var(--fill); border-radius: 3px; }
+.tv { color: var(--fg2); font-size: 13px; font-variant-numeric: tabular-nums; min-width: 64px; text-align: right; }
+
+/* Period drop-down of the statistics, download folder row and small buttons in the settings */
+.sel.period { width: 100%; max-width: none; height: 36px; }
+.dirctl { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.dirp { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg2); font-size: 13px; }
+.btn.sm { padding: 4px 10px; font-size: 13px; }
+
+/* The 'Reset' button in the info window is on the left, the others on the right */
+.btn.reset { margin-right: auto; }
+
+/* Selection dialog for OPML export/import: 'All' option, two scrollable lists (languages/categories) side by side with a counter below */
+.sheet.export { width: min(640px, 94vw); padding: 24px 26px; }
+.sheet.export h2 { margin: 0 0 6px; font-size: 21px; }
+.set-ver.left { text-align: left; margin: 0 0 12px; }
+.expcols { display: flex; gap: 18px; }
+.explist { flex: 1; min-width: 0; }
+.explist h3 { font-size: 14px; margin: 6px 0; }
+.expbox { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 4px; }
+.sheet.export .ro { margin-top: 12px; color: var(--fg2); }
+/* The 'All' option directly under the heading of the selection dialog */
+.chk-i.all { font-weight: 600; padding-left: 0; margin-bottom: 2px; }
+/* Podcasts that cannot be imported: collapsible list on the left, "check again" link on the right */
+.failrow { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin: 8px 0; }
+.failrow .faillist { margin: 0; flex: 1; min-width: 0; }
+.link-btn { background: none; border: 0; padding: 0; color: var(--accent); font-size: 13px; cursor: pointer; white-space: nowrap; }
+.link-btn:hover:not(:disabled) { text-decoration: underline; }
+.link-btn:disabled { color: var(--fg2); cursor: default; }
+.faillist { margin: 8px 0; font-size: 13px; }
+.faillist summary { cursor: pointer; color: var(--fg2); }
+.faillist ul { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 6px 6px 6px 24px; border: 1px solid var(--line); border-radius: 10px; }

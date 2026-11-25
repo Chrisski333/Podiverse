@@ -1,0 +1,93 @@
+# Podiverse
+
+Subscribe to, download and listen to podcasts - audio **and** video. The look and feel follow Apple Podcasts.
+Runs on Windows, macOS and Linux (Electron). The UI is available in 11 languages.
+
+## Get the code on a new computer
+
+Requirements: [Git](https://git-scm.com/) and [Node.js](https://nodejs.org/) (LTS, includes npm).
+
+```
+git clone <repository URL>
+cd Podiverse
+npm install
+```
+
+`node_modules/`, `dist/` and `release/` are not in the repository (see `.gitignore`); `npm install` restores the dependencies,
+the build commands below recreate the packages.
+
+## Run
+
+```
+npm install
+npm start
+```
+
+Build installable packages (on the respective system, or via CI):
+
+```
+npm run dist:win     # NSIS installer + portable .exe
+npm run dist:mac     # .dmg + .zip
+npm run dist:linux   # AppImage + .deb
+npm run icon         # regenerate build/icon.png
+```
+
+On Windows, electron-builder can fail with "path too long" errors when the project lies in a deeply nested folder.
+Building from a short path (e.g. a copy in `C:\pp`) avoids this.
+
+## Features
+
+- **Discover**: top charts (per country and category, up to 200) and search (up to 200 results) from the iTunes directory, or paste a feed URL into the search field.
+  Results can be filtered (category, hide subscribed) and sorted; subscribed podcasts are marked with a check mark. Right click on a podcast: subscribe / unsubscribe,
+  information, or "do not suggest again" (the list of hidden podcasts can be reset in the settings).
+  The whole view can be switched off in the settings; the search field then only accepts feed URLs (a podcast can always be added by its feed URL)
+- **Library**: shows, latest episodes, up next (queue), saved, downloaded
+- **Listen now**: "Continue listening" + new episodes
+- **Player**: configurable skip buttons (5-120 s), speed 0.25-2x, sleep timer (including "end of episode"), volume, media keys,
+  playback position stored per episode; video podcasts are shown large, small (floating) or full screen
+- **Downloads** for offline listening (own folder, 1-5 parallel downloads), optionally automatic for new episodes of a show.
+  Every podcast gets its own sub folder named after it (characters that are not allowed in folder names are replaced by a space or removed);
+  the "Downloads" view (running downloads first, then the downloaded episodes) can be filtered by podcast, language, category and played/unplayed (the last one only if both kinds exist) and sorted (default: newest download first).
+  With the setting "delete after playing" a download is removed when the episode is played to the end, or counts as played (at least 90 % played and less than 90 seconds left), or is marked as played; episodes marked "Keep permanently" in their menu (shown with a pin) and episodes that were already played when they were downloaded are kept
+- **Show overview**: filter by language, category, last update and unplayed episodes, sort by name or last update (default: name A-Z); right click on a show to refresh it,
+  play/download its latest episode, edit its information (changes survive feed updates and can be reset to the feed values) or unsubscribe
+- **Statistics**: listening time, episodes/podcasts heard, top 5 podcasts and categories for several periods (can be switched off)
+- **OPML import/export**: both open a selection dialog with the option "All" (checked at the start) and lists of languages and categories.
+  The import first analyses the file (every feed is downloaded once to learn its language and categories) and never adds a podcast that is
+  already subscribed (also not duplicates inside the file or the same podcast under another URL); only http(s) addresses are accepted.
+  Feeds that fail during the analysis get a second attempt; the ones that still fail are listed by name in a collapsible list.
+  A "check again" link next to that list tries them once more (a single attempt per click) (e.g. after the connection or the server is back) and updates the lists and numbers.
+  While the import is running in the background, a hint with the progress is shown in the sidebar
+- **Settings** (gear at the top right), in four tabs: Interface (language, appearance system/light/dark, button color), Podcasts (update interval, update at startup,
+  Discover on/off, reset of hidden podcasts), Downloads (folder, parallel downloads, delete after playing), Other (skip distances, statistics)
+
+## Performance with many podcasts
+
+- Lists and the show grid are **virtualised**: only visible rows exist in the DOM.
+- Episodes are loaded **page by page** from SQLite (indexes, `LIMIT/OFFSET`), never completely.
+- Feeds are parsed in a **worker thread**, with 6 parallel requests and `If-None-Match`/`If-Modified-Since`; writes happen in one transaction.
+- Covers are resized once to 480 px and cached on disk (`podiverse-art://`), with lazy loading.
+- Local downloads are streamed with range support (seeking without loading).
+
+## Data
+
+Stored in the program's user data folder: `podiverse.db`, `settings.json`, `Downloads/`, `ArtCache/`.
+Inside `Downloads/` (or the chosen download folder) the episodes are stored as `<podcast name>/<episode id>.<extension>`.
+"Downloads -> Open folder" shows the downloads.
+
+## Structure
+
+```
+src/main.js        main process: window, IPC, feeds, downloads, statistics, OPML, protocols
+src/db.js          SQLite schema and queries (node:sqlite)
+src/feedworker.js  RSS/OPML parser in a worker thread
+src/preload.js     narrow, secured API for the UI
+renderer/          UI (index.html, styles.css, app.js, i18n-a.js/i18n-b.js = translations)
+tools/make-icon.js generates the icon
+```
+
+## Conventions
+
+All code comments are written in English and are kept up to date and extended with every change.
+For testing, the environment variable `PODIVERSE_DATA=<folder>` keeps all data in a separate folder, and
+`PODIVERSE_SHOT=<file.png>` saves a screenshot after startup and quits.

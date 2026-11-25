@@ -1,0 +1,210 @@
+'use strict';
+// Database layer of Podiverse. Uses the SQLite module built into Node/Electron (node:sqlite) - it is synchronous, needs no native extra library
+// and therefore behaves the same on Windows, macOS and Linux. Contains the schema, transactions and the queries for episode lists.
+const { DatabaseSync } = require('node:sqlite');
+
+// Table schema. 'IF NOT EXISTS' makes creating it on every start harmless.
+const SCHEMA = `
+-- Shows (podcasts). A row also exists for non-subscribed previews (subscribed = 0).
+CREATE TABLE IF NOT EXISTS shows(
+  id INTEGER PRIMARY KEY,
+  -- Address of the RSS feed (unique)
+  feed_url TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL DEFAULT '',
+  author TEXT DEFAULT '',
+  description TEXT DEFAULT '',
+  image_url TEXT,
+  link TEXT,
+  -- Copyright notice from the feed
+  copyright TEXT NOT NULL DEFAULT '',
+  -- Language code of the feed's main language, e.g. 'en' ('' = unknown)
+  language TEXT NOT NULL DEFAULT '',
+  -- Categories as a JSON array of names, e.g. ["News","Technology"]
+  cats TEXT NOT NULL DEFAULT '[]',
+  -- JSON object { field: true } of the fields the user edited manually (feed updates do not overwrite them)
+  user_edits TEXT,
+  -- 1 = video podcast
+  is_video INTEGER NOT NULL DEFAULT 0,
+  -- 1 = subscribed
+  subscribed INTEGER NOT NULL DEFAULT 0,
+  -- 1 = download new episodes automatically
+  auto_download INTEGER NOT NULL DEFAULT 0,
+  -- Time of subscribing (ms since 1970)
+  added_at INTEGER NOT NULL DEFAULT 0,
+  -- Time of the last update of the feed by the program
+  last_refresh INTEGER,
+  -- ETag / Last-Modified of the feed for conditional requests (the server answers just 304 if nothing changed)
+  etag TEXT,
+  last_modified TEXT
+);
+-- Fast access to the subscribed shows
+CREATE INDEX IF NOT EXISTS idx_shows_sub ON shows(subscribed);
+
+-- Episodes. Together with show_id the guid (unique id from the feed) forms the key - so episodes are not created twice on updates.
+CREATE TABLE IF NOT EXISTS episodes(
+  id INTEGER PRIMARY KEY,
+  show_id INTEGER NOT NULL REFERENCES shows(id) ON DELETE CASCADE,
+  guid TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  snippet TEXT DEFAULT '',
+  description TEXT DEFAULT '',
+  -- Publication date (ms since 1970)
+  pub_date INTEGER NOT NULL DEFAULT 0,
+  -- Length in seconds (0 = unknown)
+  duration INTEGER NOT NULL DEFAULT 0,
+  -- Address of the audio/video file
+  audio_url TEXT NOT NULL,
+  mime TEXT,
+  is_video INTEGER NOT NULL DEFAULT 0,
+  image_url TEXT,
+  season INTEGER,
+  episode_no INTEGER,
+  -- 1 = played
+  played INTEGER NOT NULL DEFAULT 0,
+  -- Playback position in seconds
+  position REAL NOT NULL DEFAULT 0,
+  -- Time of the last playback (for 'Continue listening')
+  last_played INTEGER,
+  -- 1 = saved
+  saved INTEGER NOT NULL DEFAULT 0,
+  saved_at INTEGER,
+  -- Download state: NULL, 'queued', 'downloading' or 'done'; dl_path = file on disk, dl_size/dl_at = size/time
+  dl_state TEXT,
+  dl_path TEXT,
+  dl_size INTEGER,
+  dl_at INTEGER,
+  -- 1 = keep this download permanently: it is never deleted automatically after playing (set by the user, or automatically for
+  -- episodes that were already played when they were downloaded)
+  dl_keep INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(show_id, guid)
+);
+-- Indexes for the list views (show, latest, downloaded, saved, in progress) - partial indexes (WHERE ...) stay small
+CREATE INDEX IF NOT EXISTS idx_ep_show_date ON episodes(show_id, pub_date DESC);
+CREATE INDEX IF NOT EXISTS idx_ep_date ON episodes(pub_date DESC);
+CREATE INDEX IF NOT EXISTS idx_ep_dl ON episodes(dl_at DESC) WHERE dl_state IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_ep_saved ON episodes(saved_at DESC) WHERE saved = 1;
+CREATE INDEX IF NOT EXISTS idx_ep_cont ON episodes(last_played DESC) WHERE position > 5 AND played = 0;
+
+-- Listening statistics: seconds listened per day and episode. Deliberately without a foreign key so that the statistics survive even if a show is removed later.
+CREATE TABLE IF NOT EXISTS listen_log(
+  -- local day in the format YYYY-MM-DD
+  day TEXT NOT NULL,
+  episode_id INTEGER NOT NULL,
+  show_id INTEGER NOT NULL,
+  -- Show title at the time of listening (fallback if the show no longer exists)
+  show_title TEXT,
+  seconds REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY(day, episode_id)
+);
+CREATE INDEX IF NOT EXISTS idx_listen_show ON listen_log(show_id);
+
+-- Podcasts the user does not want to be suggested in 'Discover' any more. feed_url_norm = feed address in the normalised form of normUrl() in main.js.
+CREATE TABLE IF NOT EXISTS discover_blocked(
+  feed_url_norm TEXT PRIMARY KEY,
+  title TEXT,
+  blocked_at INTEGER NOT NULL
+);
+
+-- Queue 'Up next': ord defines the order (smallest value = next episode)
+CREATE TABLE IF NOT EXISTS queue(
+  ord INTEGER PRIMARY KEY,
+  episode_id INTEGER NOT NULL UNIQUE REFERENCES episodes(id) ON DELETE CASCADE
+);
+`;
+
+// Opens (or creates) the database file and sets it up:
+//   WAL journal + synchronous=NORMAL  -> fast writes, still safe on a crash
+//   foreign_keys=ON                   -> episodes are deleted together with their show (ON DELETE CASCADE)
+//   temp_store/cache_size             -> large lists stay smooth
+// Then the schema is created.
+function open(file) {
+  const db = new DatabaseSync(file);
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32000;');
+  db.exec(SCHEMA);
+  // A database file created by an earlier 1.3.x version does not have the column dl_keep yet: add it
+  if (!db.prepare('PRAGMA table_info(episodes)').all().some((c) => c.name === 'dl_keep')) db.exec('ALTER TABLE episodes ADD COLUMN dl_keep INTEGER NOT NULL DEFAULT 0');
+  return db;
+}
+
+// Runs fn() in a transaction: COMMIT on success, ROLLBACK on error (the database stays unchanged) and the error is rethrown.
+// All writes of a feed happen in one go - that is much faster than individual writes.
+function tx(db, fn) {
+  db.exec('BEGIN');
+  try { const r = fn(); db.exec('COMMIT'); return r; }
+  catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
+}
+
+// undefined -> null (SQLite does not accept undefined as a parameter)
+const n = (v) => (v === undefined ? null : v);
+
+// Columns that are enough for episode lists. Long texts (description) are deliberately NOT loaded - that keeps lists with thousands of episodes fast.
+const LIGHT = `e.id, e.show_id, e.title, e.snippet, e.pub_date, e.duration, e.is_video, e.played, e.position,
+  e.saved, e.dl_state, e.dl_keep, e.image_url, s.title AS show_title, s.image_url AS show_image`;
+
+// Sort orders of the 'downloads' view (the value of sc.sort selects one; the keys are the ones used by the UI)
+const DL_SORTS = {
+  dlDesc: 'e.dl_at DESC', dlAsc: 'e.dl_at ASC',
+  titleAsc: 'e.title COLLATE NOCASE ASC', titleDesc: 'e.title COLLATE NOCASE DESC',
+  pubAsc: 'e.pub_date ASC', pubDesc: 'e.pub_date DESC',
+};
+
+// scope(): translates the description of a view into SQL parts. sc.kind selects the view:
+//   show        all episodes of a show (sc.showId)
+//   latest      newest episodes of all subscriptions (at most 1000)
+//   unplayed    unplayed episodes since 14 days before subscribing (at most 500)
+//   downloads   running/waiting downloads first, then the downloaded episodes in the order sc.sort (see DL_SORTS; default: most recently downloaded first)
+//   saved       saved episodes
+//   continue    started, unfinished episodes (at most 50)
+//   queue       the queue in its order
+// sc.q: optional search text in episode or show title; sc.showIds / sc.langs / sc.cats / sc.played: optional filters (lists of podcast ids, language codes, category names, and 'played' / 'unplayed').
+// 'cap' limits the list length (0 = unlimited).
+function scope(sc) {
+  let from = 'FROM episodes e JOIN shows s ON s.id = e.show_id';
+  const where = [], params = [];
+  let order = 'e.pub_date DESC, e.id DESC';
+  let cap = 0;
+  switch (sc.kind) {
+    case 'show': where.push('e.show_id = ?'); params.push(sc.showId); break;
+    case 'latest': where.push('s.subscribed = 1'); cap = 1000; break;
+    case 'unplayed': where.push('s.subscribed = 1', 'e.played = 0', 'e.pub_date > s.added_at - 1209600000'); cap = 500; break;
+    case 'downloads': where.push('e.dl_state IS NOT NULL'); order = "(e.dl_state = 'done'), " + (DL_SORTS[sc.sort] || DL_SORTS.dlDesc) + ', e.id'; break;
+    case 'saved': where.push('e.saved = 1'); order = 'e.saved_at DESC'; break;
+    case 'continue': where.push('e.position > 5', 'e.played = 0'); order = 'e.last_played DESC'; cap = 50; break;
+    case 'queue': from += ' JOIN queue q ON q.episode_id = e.id'; order = 'q.ord'; break;
+    default: where.push('0');
+  }
+  // Optional filters (used by the 'Downloads' view): sc.showIds = podcasts, sc.langs = languages, sc.cats = categories (any hit counts),
+  // sc.played = list that may contain 'played' and 'unplayed' (exactly one of them filters; none or both means all episodes)
+  const list = (a) => (Array.isArray(a) ? a.slice(0, 500) : []);
+  const pl = list(sc.played);
+  if (pl.includes('played') !== pl.includes('unplayed')) where.push(pl.includes('played') ? 'e.played = 1' : 'e.played = 0');
+  const ids = list(sc.showIds).map(Number).filter(Number.isInteger);
+  if (ids.length) { where.push(`e.show_id IN (${ids.map(() => '?').join(',')})`); params.push(...ids); }
+  const langs = list(sc.langs).map(String);
+  if (langs.length) { where.push(`s.language IN (${langs.map(() => '?').join(',')})`); params.push(...langs); }
+  const cats = list(sc.cats).map(String);
+  if (cats.length) { where.push(`EXISTS (SELECT 1 FROM json_each(s.cats) WHERE value IN (${cats.map(() => '?').join(',')}))`); params.push(...cats); }
+  if (sc.q) {
+    // Prepare the search text for LIKE: escape the special characters \ % _ so that they are searched literally
+    const like = '%' + String(sc.q).replace(/[\\%_]/g, (m) => '\\' + m) + '%';
+    where.push("(e.title LIKE ? ESCAPE '\\' OR s.title LIKE ? ESCAPE '\\')");
+    params.push(like, like);
+  }
+  return { from, where: where.length ? 'WHERE ' + where.join(' AND ') : '', params, order, cap };
+}
+
+// Number of entries of a view (respecting the upper limit 'cap')
+function count(db, sc) {
+  const s = scope(sc);
+  const inner = `SELECT 1 ${s.from} ${s.where}${s.cap ? ' LIMIT ' + s.cap : ''}`;
+  return db.prepare(`SELECT COUNT(*) AS c FROM (${inner})`).get(...s.params).c;
+}
+
+// One section (offset/limit) of a view - the UI only loads the currently visible pages on demand (virtual list)
+function range(db, sc, offset, limit) {
+  const s = scope(sc);
+  if (s.cap) limit = Math.max(0, Math.min(limit, s.cap - offset));
+  return db.prepare(`SELECT ${LIGHT} ${s.from} ${s.where} ORDER BY ${s.order} LIMIT ? OFFSET ?`).all(...s.params, limit, offset);
+}
+
+module.exports = { open, tx, n, count, range, LIGHT };
