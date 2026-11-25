@@ -17,6 +17,7 @@
     "fast-xml-parser": "^5.12.1"
   },
   "productName": "Podiverse",
+  "desktopName": "podiverse.desktop",
   "build": {
     "appId": "app.podiverse.desktop",
     "productName": "Podiverse",
@@ -52,6 +53,7 @@
       ],
       "category": "AudioVideo",
       "maintainer": "Podiverse",
+      "syncDesktopName": true,
       "icon": "build/icon.png"
     }
   },
