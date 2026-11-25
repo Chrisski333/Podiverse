@@ -1,7 +1,7 @@
 // Podiverse - user interface (runs in the renderer process, in the window's web page renderer/index.html).
 // The file is divided into sections:
 //   Helpers · Language · Virtual list · State · Navigation · Episode row · Menus · Show filter · Views · Player · Queue ·
-//   Events from the main process · Sidebar buttons · OPML import/export · Search · Podcast information · Statistics · Settings · Initialisation
+//   Events from the main process · Sidebar buttons · OPML import/export · Search · Add a feed · Podcast information · Statistics · Settings · Initialisation
 // There is no framework: the UI is built from DOM elements with the small function h(). All data comes via
 // window.podiverse (preload.js) from the main process. Texts are not in the code but in the translation files i18n-a.js / i18n-b.js and
 // are retrieved with t('key').
@@ -63,6 +63,7 @@ const ICONS = {
   fwd30: `<path ${S} d="M12 5a8 8 0 1 0 7.5 5.2M12 2v6l4-3z"/><text x="12" y="16" font-size="7.5" font-weight="700" text-anchor="middle" fill="currentColor" stroke="none">30</text>`,
   info: `<circle ${S} cx="12" cy="12" r="9"/><path ${S} d="M12 11v5M12 8v.01"/>`,
   chart: `<path ${S} d="M5 20V10M12 20V4M19 20v-7"/>`,
+  sliders: `<path ${S} d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle ${S} cx="15" cy="7" r="2"/><circle ${S} cx="9" cy="17" r="2"/>`,
   gear: `<path ${S} d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle ${S} cx="12" cy="12" r="3"/>`,
 };
 // SVG text of an icon in the desired size
@@ -361,17 +362,17 @@ function disposeView() {
   state.lists.forEach((l) => l.destroy());
   state.lists = [];
 }
-// Switches to the view 'route' ({ name, ... }): dispose the old view, clear the main area, build the new view.
-// replace=true: do not store in the history (back button). Errors are shown in the view.
-// Is the text a web address (feed URL)? Adding a podcast by its feed URL must work even if 'Discover' is switched off.
-const isFeedUrl = (v) => /^https?:\/\//i.test(String(v || '').trim());
+// Switches to the view 'route' ({ name, q, ... }): dispose the old view, clear the main area, build the new view.
+// route.q = search text of the view (see the section 'Search'); a route without q shows the view without a search, so navigating to
+// another view clears the search field. replace=true: do not store in the history (back button). Errors are shown in the view.
 async function go(route, { replace = false } = {}) {
-  // 'Discover' is switched off in the settings: only the page for adding a feed URL (a 'discover' route with a web address) is still reachable
-  if (route.name === 'discover' && SET.discoverOn === false && !isFeedUrl(route.q)) route = { name: 'home' };
+  // 'Discover' is switched off in the settings: go to the start page instead
+  if (route.name === 'discover' && SET.discoverOn === false) route = { name: 'home' };
   if (!replace && state.route) state.history.push(state.route);
   state.route = route;
   disposeView();
   highlightNav();
+  syncSearchField();
   main.replaceChildren();
   main.scrollTop = 0;
   try { await (VIEWS[route.name] || VIEWS.home)(route); }
@@ -593,9 +594,10 @@ try { const f = JSON.parse(localStorage.getItem('dlFilter') || 'null'); if (f) s
 const saveDlFilter = () => { try { localStorage.setItem('dlFilter', JSON.stringify(state.dlFilter)); } catch {} };
 const dlFilterActive = () => { const f = state.dlFilter; return !!(f.shows.length || f.langs.length || f.cats.length || f.played.length); };
 
-// Discover: settings of the view, remembered in the browser storage. country = '' means the system country, genre = chart category (0 = all),
-// cats = category filter of the search results, hideSub = hide subscribed podcasts, sort = sort order
-state.disc = { country: '', genre: 0, cats: [], hideSub: false, sort: 'rank' };
+// Discover: settings of the view, remembered in the browser storage. country = country of the charts ('' means the system country),
+// searchCountry = country of a search ('all' = all countries), genre = chart category (0 = all), cats = category filter of the search results,
+// hideSub = hide subscribed podcasts, sort = sort order
+state.disc = { country: '', searchCountry: 'all', genre: 0, cats: [], hideSub: false, sort: 'rank' };
 try { const d = JSON.parse(localStorage.getItem('discover') || 'null'); if (d) state.disc = { ...state.disc, ...d }; } catch {}
 if (!Array.isArray(state.disc.cats)) state.disc.cats = [];
 const saveDisc = () => { try { localStorage.setItem('discover', JSON.stringify(state.disc)); } catch {} };
@@ -653,11 +655,13 @@ const emptyLibrary = () => h('div', { class: 'empty' }, ic('shows', 44), h('h3',
 // home = 'Listen now' · shows = show overview · latest/saved/downloads/queue = episode lists · show = show page · discover = search/charts
 const VIEWS = {
   // Start page: 'Continue listening' (started episodes) and new unplayed episodes
-  async home() {
-    const page = h('div', { class: 'page' }, pageHead(t('nav.home')));
+  // With a search text both parts only show the matching episodes.
+  async home(route) {
+    const { q, fields } = searchOf(route);
+    const page = h('div', { class: 'page' }, pageHead(t('nav.home'), searchSub(q)));
     main.append(page);
     if (!state.shows.length) { page.append(emptyLibrary()); return; }
-    const cont = await api.eps.range({ kind: 'continue' }, 0, 12);
+    const cont = await api.eps.range({ kind: 'continue', q, fields }, 0, 12);
     if (cont.length) {
       page.append(h('h2', { class: 'sec' }, t('v.continue')));
       page.append(h('div', { class: 'hscroll' }, cont.map((e) => h('div', { class: 'card', onclick: () => playEpisode(e.id) },
@@ -665,11 +669,15 @@ const VIEWS = {
         h('div', { class: 'bar' }, h('i', { style: `width:${Math.min(100, (e.position / (e.duration || 1)) * 100)}%` }))))));
     }
     page.append(h('h2', { class: 'sec' }, t('v.new')));
-    page.append(episodeList({ kind: 'unplayed' }, { empty: h('div', { class: 'empty' }, t('v.uptodate')) }));
+    page.append(episodeList({ kind: 'unplayed', q, fields }, { empty: q ? noHits(q) : h('div', { class: 'empty' }, t('v.uptodate')) }));
   },
 
   // Show overview with filter bar. draw() draws the grid according to the current filter, bar() builds the filter bar, changed() = save + update both.
-  async shows() {
+  // With a search text only the subscribed shows whose name, episode titles or description match are shown (fields chosen by the user, see
+  // the section 'Search'); the filter bar still applies.
+  async shows(route) {
+    const { q, fields } = searchOf(route);
+    const hits = q ? new Set(await api.shows.search(q, fields)) : null;
     const sub = h('span', { class: 'sub' });
     const page = h('div', { class: 'page' }, h('div', { class: 'page-h' }, h('h1', null, t('nav.shows')), sub));
     main.append(page);
@@ -681,9 +689,13 @@ const VIEWS = {
     const draw = () => {
       if (vl) { vl.destroy(); state.lists = state.lists.filter((x) => x !== vl); vl = null; }
       gridHost.replaceChildren();
-      const list = state.shows.filter(showPasses).sort(SHOW_SORTS[showSort]);
-      sub.textContent = list.length === state.shows.length ? t('shows.count', { n: list.length }) : t('shows.shown', { n: list.length, total: state.shows.length });
-      if (!list.length) { gridHost.append(h('div', { class: 'empty' }, t('shows.noMatch'), h('div', { style: 'margin-top:14px' }, h('button', { class: 'btn sec', onclick: () => { resetFilter(); bar(); draw(); } }, t('flt.reset'))))); return; }
+      const list = state.shows.filter((s) => showPasses(s) && (!hits || hits.has(s.id))).sort(SHOW_SORTS[showSort]);
+      sub.textContent = (list.length === state.shows.length ? t('shows.count', { n: list.length }) : t('shows.shown', { n: list.length, total: state.shows.length })) + (q ? ' · ' + searchSub(q) : '');
+      if (!list.length) {
+        // No hit: offer to reset the filter if one is set (the search may have hits that the filter hides)
+        gridHost.append(h('div', { class: 'empty' }, q ? t('search.none', { q }) : t('shows.noMatch'), filterActive() ? h('div', { style: 'margin-top:14px' }, h('button', { class: 'btn sec', onclick: () => { resetFilter(); bar(); draw(); } }, t('flt.reset'))) : null));
+        return;
+      }
       vl = new VList({ scroller: main, source: new ArraySource(list), grid: { minW: 160, text: 44, gap: 18 }, render: (s) => showTile(s) });
       state.lists.push(vl); vl.mount(gridHost);
     };
@@ -706,18 +718,22 @@ const VIEWS = {
   },
 
   // Latest episodes of all subscriptions
-  async latest() {
-    main.append(h('div', { class: 'page' }, pageHead(t('nav.latest')), episodeList({ kind: 'latest' }, { empty: h('div', { class: 'empty' }, t('latest.none')) })));
+  // (like all episode lists: with a search text only the matching episodes of the view, see searchOf)
+  async latest(route) {
+    const { q, fields } = searchOf(route);
+    main.append(h('div', { class: 'page' }, pageHead(t('nav.latest'), searchSub(q)), episodeList({ kind: 'latest', q, fields }, { empty: q ? noHits(q) : h('div', { class: 'empty' }, t('latest.none')) })));
   },
   // Saved episodes
-  async saved() {
-    main.append(h('div', { class: 'page' }, pageHead(t('nav.saved')), episodeList({ kind: 'saved' }, { empty: h('div', { class: 'empty' }, ic('bookmark', 40), h('h3', null, t('saved.none')), t('saved.sub')) })));
+  async saved(route) {
+    const { q, fields } = searchOf(route);
+    main.append(h('div', { class: 'page' }, pageHead(t('nav.saved'), searchSub(q)), episodeList({ kind: 'saved', q, fields }, { empty: q ? noHits(q) : h('div', { class: 'empty' }, ic('bookmark', 40), h('h3', null, t('saved.none')), t('saved.sub')) })));
   },
   // Downloads: running and waiting downloads first (with the progress ring), then the downloaded episodes; with count and storage usage
   // and a filter bar (podcast, language, category, played state), all in the same style. The bar offers only podcasts/languages/categories
   // that occur among the downloads; a podcast, language or category chip is hidden if there is just one value, and the played state chip
   // appears only if played and unplayed downloads exist at the same time.
-  async downloads() {
+  async downloads(route) {
+    const { q, fields } = searchOf(route);
     const [u, dlShows, pc] = await Promise.all([api.dl.usage(), api.dl.shows(), api.dl.playedCounts()]);
     const f = state.dlFilter;
     const langs = [...new Set(dlShows.map((s) => s.language).filter(Boolean))].map((c) => [c, langName(c)]).sort((a, b) => a[1].localeCompare(b[1], LOC));
@@ -736,9 +752,9 @@ const VIEWS = {
     const draw = () => {
       disposeView();
       const none = dlFilterActive()
-        ? h('div', { class: 'empty' }, t('dl.noMatch'), h('div', { style: 'margin-top:14px' }, h('button', { class: 'btn sec', onclick: reset }, t('flt.reset'))))
-        : h('div', { class: 'empty' }, ic('download', 40), h('h3', null, t('dl.none')), t('dl.noneSub'));
-      listHost.replaceChildren(episodeList({ kind: 'downloads', showIds: f.shows, langs: f.langs, cats: f.cats, played: f.played, sort: dlSort }, { empty: none }));
+        ? h('div', { class: 'empty' }, q ? t('search.none', { q }) : t('dl.noMatch'), h('div', { style: 'margin-top:14px' }, h('button', { class: 'btn sec', onclick: reset }, t('flt.reset'))))
+        : q ? noHits(q) : h('div', { class: 'empty' }, ic('download', 40), h('h3', null, t('dl.none')), t('dl.noneSub'));
+      listHost.replaceChildren(episodeList({ kind: 'downloads', showIds: f.shows, langs: f.langs, cats: f.cats, played: f.played, sort: dlSort, q, fields }, { empty: none }));
     };
     const bar = () => {
       barHost.replaceChildren();
@@ -751,29 +767,29 @@ const VIEWS = {
     };
     function changed() { saveDlFilter(); bar(); draw(); }
     main.append(h('div', { class: 'page' },
-      pageHead(t('nav.downloads'), u.n ? t('info.epsCount', { n: u.n }) + ' · ' + fmtBytes(u.bytes) : '', h('button', { class: 'btn sec', onclick: () => api.dl.openFolder() }, t('dl.folder'))),
+      pageHead(t('nav.downloads'), [u.n ? t('info.epsCount', { n: u.n }) + ' · ' + fmtBytes(u.bytes) : '', searchSub(q)].filter(Boolean).join(' · '), h('button', { class: 'btn sec', onclick: () => api.dl.openFolder() }, t('dl.folder'))),
       barHost, listHost));
     bar(); draw();
   },
   // Queue 'Up next'
-  async queue() {
-    const page = h('div', { class: 'page' }, pageHead(t('nav.queue'), '', h('button', { class: 'btn sec', onclick: async () => { await api.queue.clear(); } }, t('q.clear'))),
-      episodeList({ kind: 'queue' }, { empty: h('div', { class: 'empty' }, ic('queue', 40), h('h3', null, t('q.empty')), t('q.emptySub')) }));
+  async queue(route) {
+    const { q, fields } = searchOf(route);
+    const page = h('div', { class: 'page' }, pageHead(t('nav.queue'), searchSub(q), h('button', { class: 'btn sec', onclick: async () => { await api.queue.clear(); } }, t('q.clear'))),
+      episodeList({ kind: 'queue', q, fields }, { empty: q ? noHits(q) : h('div', { class: 'empty' }, ic('queue', 40), h('h3', null, t('q.empty')), t('q.emptySub')) }));
     main.append(page);
   },
 
-  // Show page: header with cover, description and actions (subscribe, refresh, auto-download, mark all as played) and the episode list with a filter field
+  // Show page: header with cover, description and actions (subscribe, refresh, auto-download, mark all as played) and the episode list.
+  // The search field searches the episodes of this show.
   async show(route) {
+    const { q, fields } = searchOf(route);
     const s = await api.shows.get(route.id);
     if (!s) return VIEWS.shows();
     const subscribed = !!s.subscribed;
     const desc = h('div', { class: 'desc' }, sanitize(s.description));
     const more = h('button', { class: 'more', onclick: () => { desc.classList.toggle('open'); more.textContent = desc.classList.contains('open') ? t('show.less') : t('show.more'); } }, t('show.more'));
-    let scopeQ = '';
     const listHost = h('div');
-    const draw = () => { disposeView(); listHost.replaceChildren(episodeList({ kind: 'show', showId: s.id, q: scopeQ }, { showName: false })); };
-    const filter = h('input', { class: 'filter', placeholder: t('show.filter'), type: 'search' });
-    let ft; filter.addEventListener('input', () => { clearTimeout(ft); ft = setTimeout(() => { scopeQ = filter.value.trim(); draw(); }, 200); });
+    const draw = () => { disposeView(); listHost.replaceChildren(episodeList({ kind: 'show', showId: s.id, q, fields }, { showName: false, empty: q ? noHits(q) : undefined })); };
     const subBtn = h('button', { class: 'btn' + (subscribed ? ' sec' : '') }, subscribed ? t('show.subscribed') : t('show.subscribe'));
     subBtn.onclick = async () => {
       if (subscribed) await api.shows.unsubscribe(s.id);
@@ -792,31 +808,28 @@ const VIEWS = {
             h('button', { class: 'btn sec', onclick: async () => { toast(t('show.refreshing')); try { await api.shows.refresh(s.id); toast(t('show.refreshed')); } catch (e) { toast(t('show.error', { e: e.message })); } } }, ic('refresh', 16), t('show.refresh')),
             subscribed ? auto : null,
             subscribed ? h('button', { class: 'btn sec', onclick: async () => { await api.shows.markAllPlayed(s.id); } }, t('show.markAll')) : null))),
-      h('div', { class: 'page-h', style: 'margin-top:8px' }, h('h2', { class: 'sec', style: 'margin:0' }, t('show.eps', { n: s.ep_count })), h('span', { class: 'grow' }), filter),
+      h('div', { class: 'page-h', style: 'margin-top:8px' }, h('h2', { class: 'sec', style: 'margin:0' }, t('show.eps', { n: s.ep_count })), q ? h('span', { class: 'sub' }, searchSub(q)) : null),
       listHost);
     main.append(page);
     draw();
   },
 
-  // Discover: without a search text the top charts (200 at most, per country and category), with a search text the search results
-  // (200 at most), with a pasted feed URL the option to subscribe to it directly. The results are shown in a virtual grid. The bar offers
-  // the country, the category (charts: chosen on the server, search: a filter of the results), 'hide subscribed' and the sort order.
+  // Discover: without a search text the top charts (200 at most, per country and category), with a search text the search results of the
+  // whole Apple directory (in the fields chosen by the user, see the section 'Search'). The results are shown in a virtual grid. The bar offers
+  // the country (for a search also 'All countries' - the default, because Apple has no chart list across all countries, only the search can
+  // span them), the category (charts: chosen on the server, search: a filter of the results), 'hide subscribed' and the sort order.
   // A subscribed podcast is dimmed and marked on its cover; right click opens a menu (subscribe/unsubscribe, information, do not suggest again).
   async discover(route) {
-    const q = (route.q || '').trim();
+    const { q, fields } = searchOf(route);
     const page = h('div', { class: 'page' }, pageHead(q ? `“${q}”` : t('nav.discover'), '\u00a0'));
     main.append(page);
-    if (/^https?:\/\//i.test(q)) {
-      page.querySelector('.sub').remove();
-      page.append(h('div', { class: 'empty' }, h('h3', null, t('disc.addFeed')), q, h('div', { style: 'margin-top:16px' }, h('button', { class: 'btn', onclick: async (ev) => {
-        ev.target.disabled = true; try { const r = await api.shows.subscribe(q); await loadShows(); updateBadges(); if (r.duplicate) toast(t('dupe.added', { t: r.title })); go({ name: 'show', id: r.showId }); } catch (e) { toast(t('disc.feedErr', { e: e.message })); ev.target.disabled = false; } } }, t('show.subscribe')))));
-      return;
-    }
     const D = state.disc, sub = page.querySelector('.sub');
     const barHost = h('div', { class: 'fbar' }), gridHost = h('div');
     page.append(barHost, gridHost);
     let results = [], vl = null;
     const countryNow = () => D.country || SET.country || 'de';
+    // Country of a search: 'all' (default) or a country code
+    const searchCountry = () => D.searchCountry || 'all';
     // Tile of a result; click opens the show (a preview is loaded if it is not subscribed), right click opens the menu
     const resTile = (r) => {
       const tile = h('div', { class: 'tile' + (r.showId ? ' subd' : ''), onclick: async () => {
@@ -857,7 +870,8 @@ const VIEWS = {
     function bar() {
       barHost.replaceChildren();
       const countries = [...new Set([...DISC_COUNTRIES, countryNow()])].map((c) => [c, regionName(c)]).sort((x, y) => x[1].localeCompare(y[1], LOC));
-      barHost.append(pillSelect(t('disc.country'), countries, countryNow(), (v) => { D.country = v; saveDisc(); load(); }));
+      if (q) barHost.append(pillSelect(t('disc.country'), [['all', t('disc.allCountries')], ...countries], searchCountry(), (v) => { D.searchCountry = v; saveDisc(); load(); }));
+      else barHost.append(pillSelect(t('disc.country'), countries, countryNow(), (v) => { D.country = v; saveDisc(); load(); }));
       if (!q) barHost.append(pillSelect(t('flt.cat'), [[0, t('disc.allCats')], ...genreOpts(DISC_GENRES)], D.genre, (v) => { D.genre = +v; saveDisc(); load(); }));
       else {
         const ids = DISC_GENRES.filter((g) => results.some((r) => r.genreIds.includes(g)));
@@ -871,7 +885,7 @@ const VIEWS = {
     async function load() {
       if (vl) { vl.destroy(); state.lists = state.lists.filter((x) => x !== vl); vl = null; }
       gridHost.replaceChildren(h('div', { class: 'empty' }, t('disc.loading')));
-      try { results = await (q ? api.search.query(q, { country: countryNow() }) : api.search.top({ country: countryNow(), genre: D.genre })); }
+      try { results = await (q ? api.search.query(q, { country: searchCountry(), fields }) : api.search.top({ country: countryNow(), genre: D.genre })); }
       catch (e) {
         gridHost.replaceChildren(h('div', { class: 'empty' }, h('h3', null, t('disc.noConn')), String(e.message || e), h('div', { style: 'margin-top:12px;font-size:13px' }, t('disc.hint')),
           h('div', { style: 'margin-top:14px' }, h('button', { class: 'btn sec', onclick: load }, t('disc.retry')))));
@@ -891,7 +905,7 @@ const el = { play: $('#p-play'), back: $('#p-back'), fwd: $('#p-fwd'), scrub: $(
   sleep: $('#p-sleep'), video: $('#p-video'), queue: $('#p-queue'), stage: $('#stage') };
 setIcon(el.play, 'play', 28);
 setIcon(el.sleep, 'moon', 20); setIcon(el.video, 'video', 22); setIcon(el.queue, 'queue', 22);
-setIcon('#ico-search', 'search', 16); setIcon('#ico-vol', 'volume', 16);
+setIcon('#ico-search', 'search', 16); setIcon('#search-opts', 'sliders', 16); setIcon('#ico-vol', 'volume', 16);
 setIcon('#stage-full', 'full', 16); setIcon('#stage-close', 'close', 16);
 [el.back, el.fwd, el.play, el.video].forEach((b) => b.setAttribute('disabled', ''));
 // Icon of the skip buttons with the configured number of seconds
@@ -1324,16 +1338,100 @@ function showSelection(r) {
 }
 $('#btn-import').onclick = startImport;
 /* ================= Search ================= */
-// Search: after a 450 ms pause while typing (or immediately with Enter) switch to the 'Discover' view
-let st;
-// Goes to the search results (or, for a web address, to the page for adding that feed). With 'Discover' switched off only web addresses are accepted.
-function goSearch(v) {
-  v = v.trim();
-  if (!v || (SET.discoverOn === false && !isFeedUrl(v))) return;
-  go({ name: 'discover', q: v }, { replace: state.route && state.route.name === 'discover' });
+// The search field only searches; what it searches depends on the current view:
+//   Discover            the whole Apple podcast directory (charts are replaced by the search results)
+//   Listen now          the started and the new episodes shown there
+//   Shows               the subscribed shows
+//   Latest episodes, Up next, Saved, Downloads   the episodes of that view
+//   show page           the episodes of that show
+// The filters of a view (show filter, download filter, country/category of Discover) still apply to the results. The search text is part
+// of the route (route.q); switching to another view clears it. Independent of the view the user chooses which fields are searched:
+// podcast names, episode titles and podcast descriptions (all three by default, at least one stays selected; remembered in the browser storage).
+state.searchFields = { name: true, eps: true, desc: true };
+try { const f = JSON.parse(localStorage.getItem('searchFields') || 'null'); if (f) Object.assign(state.searchFields, f); } catch {}
+if (!state.searchFields.name && !state.searchFields.eps && !state.searchFields.desc) state.searchFields = { name: true, eps: true, desc: true };
+const SEARCH_FIELDS = [['name', 'search.name'], ['eps', 'search.eps'], ['desc', 'search.desc']];
+// Search text and fields of a route, as used by the views and the database (q = '' means: no search)
+const searchOf = (route) => ({ q: ((route && route.q) || '').trim(), fields: { ...state.searchFields } });
+// Extra text for the page header while a search is active ('' without a search)
+const searchSub = (q) => (q ? t('search.for', { q }) : '');
+// Notice for a search without hits
+const noHits = (q) => h('div', { class: 'empty' }, ic('search', 40), h('h3', null, t('search.none', { q })), t('search.noneSub'));
+const searchInput = $('#search');
+// Shows the route's search text in the field and adapts the placeholder to the view (called by go() and after a language change).
+// The text is only replaced if it differs from what was typed (apart from spaces at the ends) so that typing is not disturbed.
+function syncSearchField() {
+  const r = state.route || { name: 'home' };
+  if (searchInput.value.trim() !== (r.q || '')) searchInput.value = r.q || '';
+  searchInput.placeholder = r.name === 'discover' ? t('search.phDir') : r.name === 'show' ? t('search.phShow') : t('search.phIn', { v: t('nav.' + (VIEWS[r.name] ? r.name : 'home')) });
 }
-$('#search').addEventListener('input', (e) => { clearTimeout(st); const v = e.target.value; st = setTimeout(() => goSearch(v), 450); });
-$('#search').addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(st); goSearch(e.target.value); } });
+// Runs the search in the current view: the view is rebuilt with the new search text (without a new history entry)
+function runSearch(v) {
+  const r = state.route || { name: 'home' };
+  const q = v.trim();
+  if ((r.q || '') === q) return;
+  const next = { ...r }; if (q) next.q = q; else delete next.q;
+  go(next, { replace: true });
+}
+// Search while typing: after a short pause (Discover asks the internet, so it waits longer) or immediately with Enter
+let st;
+searchInput.addEventListener('input', (e) => { clearTimeout(st); const v = e.target.value; st = setTimeout(() => runSearch(v), state.route && state.route.name === 'discover' ? 450 : 200); });
+searchInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(st); runSearch(e.target.value); } });
+// Button in the search field: menu with the fields that are searched. The last selected field cannot be deselected.
+// The button is highlighted while not all fields are selected. A change repeats an active search.
+const searchOptsBtn = $('#search-opts');
+const paintSearchOpts = () => { searchOptsBtn.classList.toggle('on', SEARCH_FIELDS.some(([k]) => !state.searchFields[k])); searchOptsBtn.title = t('search.opts'); };
+searchOptsBtn.onclick = () => {
+  closeOverlay();
+  const r = searchOptsBtn.getBoundingClientRect();
+  const boxes = [];
+  const sync = () => { const n = boxes.filter((b) => b.checked).length; boxes.forEach((b) => { b.disabled = b.checked && n === 1; }); };
+  const panel = h('div', { class: 'menu chklist' }, h('div', { class: 'menu-h' }, t('search.in')),
+    SEARCH_FIELDS.map(([k, key]) => {
+      const cb = h('input', { type: 'checkbox', ...(state.searchFields[k] ? { checked: '' } : {}), onchange: (ev) => {
+        state.searchFields[k] = ev.target.checked; sync(); paintSearchOpts();
+        try { localStorage.setItem('searchFields', JSON.stringify(state.searchFields)); } catch {}
+        if (state.route && state.route.q) go(state.route, { replace: true });
+      } });
+      boxes.push(cb);
+      return h('label', { class: 'chk-i' }, cb, t(key));
+    }));
+  overlay.append(panel); sync();
+  panel.style.left = Math.max(8, Math.min(r.left, innerWidth - panel.offsetWidth - 8)) + 'px';
+  panel.style.top = r.bottom + 4 + 'px';
+};
+
+/* ================= Add a feed ================= */
+// Window for subscribing to a podcast by the address of its feed (works with and without 'Discover'). Duplicates are recognised by the
+// main process; then the existing show is opened.
+function openAddFeed() {
+  closeOverlay();
+  const inp = h('input', { class: 'inp', type: 'url', placeholder: 'https://…', spellcheck: 'false', autocomplete: 'off' });
+  const err = h('div', { class: 'ro err' });
+  const goBtn = h('button', { class: 'btn' }, t('show.subscribe'));
+  const submit = async () => {
+    const url = inp.value.trim();
+    if (!/^https?:\/\/\S+$/i.test(url)) { err.textContent = t('feed.invalid'); inp.focus(); return; }
+    goBtn.disabled = true; err.textContent = t('disc.loadShow');
+    try {
+      const r = await api.shows.subscribe(url);
+      closeOverlay(); await loadShows(); updateBadges();
+      toast(r.duplicate ? t('dupe.added', { t: r.title }) : t('disc.added', { t: r.title || url }));
+      go({ name: 'show', id: r.showId });
+    } catch (e) { goBtn.disabled = false; err.textContent = t('disc.feedErr', { e: e.message || e }); }
+  };
+  goBtn.onclick = submit;
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+  const sheet = h('div', { class: 'sheet export' },
+    h('button', { class: 'icon-btn x', title: t('set.close'), onclick: closeOverlay, html: icon('close', 18) }),
+    h('h2', null, t('feed.title')),
+    h('div', { class: 'set-ver left' }, t('feed.hint')),
+    h('div', { class: 'fld' }, h('label', null, t('feed.url')), inp), err,
+    h('div', { class: 'btns end' }, h('button', { class: 'btn sec', onclick: closeOverlay }, t('info.cancel')), goBtn));
+  overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
+  inp.focus();
+}
+$('#btn-addfeed').onclick = openAddFeed;
 
 // Podcast information: window for viewing and editing the details of a show
 /* ================= Podcast information ================= */
@@ -1405,12 +1503,8 @@ async function openStats(period = '7d') {
   overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
 }
 $('#btn-stats').onclick = () => openStats('7d');
-// 'Discover' switched on/off in the settings: the sidebar entry is shown or hidden and the search field is switched between search and feed URL entry
-function applyDiscoverUI() {
-  // without 'Discover' the search field stays, but only accepts feed URLs (see goSearch) - its placeholder says so
-  const si = $('#search'); si.dataset.ph = SET.discoverOn === false ? 'search.phUrl' : 'search.ph'; si.placeholder = t(si.dataset.ph);
-  buildNav(); highlightNav(); updateBadges();
-}
+// 'Discover' switched on/off in the settings: the sidebar entry is shown or hidden
+function applyDiscoverUI() { buildNav(); highlightNav(); updateBadges(); }
 // Show the statistics button only if statistics are enabled in the settings
 const applyStatsUI = () => $('#btn-stats').classList.toggle('hidden', SET.stats === false);
 
@@ -1432,6 +1526,7 @@ function applyLang() {
   updateSkipUI();
   updateNowPlaying();
   applyStatsUI(); applyDiscoverUI(); // (applyDiscoverUI also rebuilds the sidebar)
+  syncSearchField(); paintSearchOpts();
   $('#refresh-state').textContent = '';
 }
 // Stores a change in the main process and adopts the confirmed values
@@ -1477,7 +1572,7 @@ async function openSettings() {
       h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.onStart ? { checked: '' } : {}), onchange: (ev) => saveSetting({ onStart: ev.target.checked }) }), t('set.onStart')),
       h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.discoverOn !== false ? { checked: '' } : {}), onchange: async (ev) => {
         await saveSetting({ discoverOn: ev.target.checked }); applyDiscoverUI();
-        if (state.route && state.route.name === 'discover' && SET.discoverOn === false && !isFeedUrl(state.route.q)) go({ name: 'home' }, { replace: true });
+        if (state.route && state.route.name === 'discover' && SET.discoverOn === false) go({ name: 'home' }, { replace: true });
         openSettings();
       } }), t('set.discover')),
       hiddenN && SET.discoverOn !== false ? row(t('set.hidden', { n: hiddenN }), h('button', { class: 'btn sec sm', onclick: async () => { await api.discover.unblockAll(); openSettings(); } }, t('flt.reset'))) : null),

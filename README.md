@@ -37,13 +37,18 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
 
 ## Features
 
-- **Discover**: top charts (per country and category, up to 200) and search (up to 200 results) from the iTunes directory, or paste a feed URL into the search field.
+- **Search**: the search field in the sidebar only searches - what it searches depends on the current view: Discover = the whole Apple podcast
+  directory, Shows = the subscribed shows, Latest episodes / Up next / Saved / Downloads / Listen now = the episodes of that view, show page = the
+  episodes of that show. The filters of the view still apply. The button in the search field chooses the searched fields: podcast names,
+  episode titles and podcast descriptions (all three by default, at least one stays selected)
+- **Add feed**: "Add feed…" in the sidebar (above "Import OPML…") subscribes to a podcast by its feed URL - also when Discover is switched off
+- **Discover**: top charts (per country and category, up to 200) and search in the Apple directory. For a search the country can be
+  "All countries" (default): Apple has no list across all countries, so the search asks several large storefronts and merges the results.
   Results can be filtered (category, hide subscribed) and sorted; subscribed podcasts are marked with a check mark. Right click on a podcast: subscribe / unsubscribe,
-  information, or "do not suggest again" (the list of hidden podcasts can be reset in the settings).
-  The whole view can be switched off in the settings; the search field then only accepts feed URLs (a podcast can always be added by its feed URL)
+  information, or "do not suggest again" (the list of hidden podcasts can be reset in the settings). The whole view can be switched off in the settings
 - **Library**: shows, latest episodes, up next (queue), saved, downloaded
 - **Listen now**: "Continue listening" + new episodes
-- **Player**: configurable skip buttons (5-120 s), speed 0.25-2x, sleep timer (including "end of episode"), volume, media keys,
+- **Player**: configurable skip buttons (5-120 s), speed 0.25-2x (round button, as high as the other player buttons), sleep timer (including "end of episode"), volume, media keys,
   playback position stored per episode; video podcasts are shown large, small (floating) or full screen
 - **Downloads** for offline listening (own folder, 1-5 parallel downloads), optionally automatic for new episodes of a show.
   Every podcast gets its own sub folder named after it (characters that are not allowed in folder names are replaced by a space or removed);
@@ -89,5 +94,6 @@ tools/make-icon.js generates the icon
 ## Conventions
 
 All code comments are written in English and are kept up to date and extended with every change.
+All corners use the same radius (`--radius` in styles.css); only round elements and entries inside menus deviate.
 For testing, the environment variable `PODIVERSE_DATA=<folder>` keeps all data in a separate folder, and
 `PODIVERSE_SHOT=<file.png>` saves a screenshot after startup and quits.

@@ -148,6 +148,25 @@ const DL_SORTS = {
   pubAsc: 'e.pub_date ASC', pubDesc: 'e.pub_date DESC',
 };
 
+// Search condition for the text 'q' in the fields chosen by the user. fields = { name, eps, desc } (missing = all three):
+//   name = podcast name (show title), eps = episode title, desc = podcast description (show description and the start of the episode
+//   description, the 'snippet' - the full episode descriptions are deliberately not searched because that would be slow in large libraries).
+// Returns { sql, params } or null if there is no search text. If no field is chosen, nothing can match ('0').
+function searchCond(q, fields) {
+  q = String(q || '').trim();
+  if (!q) return null;
+  const f = fields || {};
+  const on = (k) => f[k] !== false;
+  // Prepare the search text for LIKE: escape the special characters \ % _ so that they are searched literally
+  const like = '%' + q.replace(/[\\%_]/g, (m) => '\\' + m) + '%';
+  const parts = [];
+  if (on('name')) parts.push("s.title LIKE ? ESCAPE '\\'");
+  if (on('eps')) parts.push("e.title LIKE ? ESCAPE '\\'");
+  if (on('desc')) parts.push("s.description LIKE ? ESCAPE '\\'", "e.snippet LIKE ? ESCAPE '\\'");
+  if (!parts.length) return { sql: '0', params: [] };
+  return { sql: '(' + parts.join(' OR ') + ')', params: parts.map(() => like) };
+}
+
 // scope(): translates the description of a view into SQL parts. sc.kind selects the view:
 //   show        all episodes of a show (sc.showId)
 //   latest      newest episodes of all subscriptions (at most 1000)
@@ -156,7 +175,9 @@ const DL_SORTS = {
 //   saved       saved episodes
 //   continue    started, unfinished episodes (at most 50)
 //   queue       the queue in its order
-// sc.q: optional search text in episode or show title; sc.showIds / sc.langs / sc.cats / sc.played: optional filters (lists of podcast ids, language codes, category names, and 'played' / 'unplayed').
+// sc.q / sc.fields: optional search text and the fields it is searched in (see searchCond). The search only looks at the entries the view
+// shows without a search: for views with an upper limit ('latest' etc.) it searches within those entries, not beyond them.
+// sc.showIds / sc.langs / sc.cats / sc.played: optional filters (lists of podcast ids, language codes, category names, and 'played' / 'unplayed').
 // 'cap' limits the list length (0 = unlimited).
 function scope(sc) {
   let from = 'FROM episodes e JOIN shows s ON s.id = e.show_id';
@@ -184,11 +205,14 @@ function scope(sc) {
   if (langs.length) { where.push(`s.language IN (${langs.map(() => '?').join(',')})`); params.push(...langs); }
   const cats = list(sc.cats).map(String);
   if (cats.length) { where.push(`EXISTS (SELECT 1 FROM json_each(s.cats) WHERE value IN (${cats.map(() => '?').join(',')}))`); params.push(...cats); }
-  if (sc.q) {
-    // Prepare the search text for LIKE: escape the special characters \ % _ so that they are searched literally
-    const like = '%' + String(sc.q).replace(/[\\%_]/g, (m) => '\\' + m) + '%';
-    where.push("(e.title LIKE ? ESCAPE '\\' OR s.title LIKE ? ESCAPE '\\')");
-    params.push(like, like);
+  const sq = searchCond(sc.q, sc.fields);
+  if (sq) {
+    // A view with an upper limit: first determine the entries it shows (the newest 'cap' ones), then search only among them
+    if (cap) {
+      where.splice(0, where.length, `e.id IN (SELECT e.id ${from} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${order} LIMIT ${cap})`);
+      cap = 0;
+    }
+    where.push(sq.sql); params.push(...sq.params);
   }
   return { from, where: where.length ? 'WHERE ' + where.join(' AND ') : '', params, order, cap };
 }
@@ -207,4 +231,4 @@ function range(db, sc, offset, limit) {
   return db.prepare(`SELECT ${LIGHT} ${s.from} ${s.where} ORDER BY ${s.order} LIMIT ? OFFSET ?`).all(...s.params, limit, offset);
 }
 
-module.exports = { open, tx, n, count, range, LIGHT };
+module.exports = { open, tx, n, count, range, searchCond, LIGHT };

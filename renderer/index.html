@@ -13,18 +13,20 @@
 <!-- Overall layout (see styles.css #app): sidebar, main area, player -->
 <div id="app">
   <!-- Sidebar: search, navigation (built by app.js) and functions at the bottom. data-t / data-ph / data-title are translation keys (see i18n-*.js). -->
+  <!-- The search field searches depending on the current view; its placeholder is set by app.js. The button on its right chooses the searched fields. -->
   <aside id="sidebar">
     <div class="drag"></div>
-    <div class="search"><span id="ico-search"></span><input id="search" type="search" data-ph="search.ph" autocomplete="off" spellcheck="false"></div>
+    <div class="search"><span id="ico-search"></span><input id="search" type="search" autocomplete="off" spellcheck="false"><button id="search-opts" type="button"></button></div>
     <!-- Navigation entries are inserted by app.js (buildNav) -->
     <nav id="nav"></nav>
-    <!-- Bottom functions: update progress, refresh all, statistics, OPML import/export -->
+    <!-- Bottom functions: update progress, refresh all, statistics, add a feed by its URL, OPML import/export -->
     <div class="side-foot">
       <div id="refresh-state"></div>
       <!-- Hint while an OPML import is still running in the background (filled by app.js) -->
       <div id="import-state"></div>
       <button class="link" id="btn-refresh" data-t="refresh.all"></button>
       <button class="link" id="btn-stats" data-t="stats.open"></button>
+      <button class="link" id="btn-addfeed" data-t="feed.add"></button>
       <button class="link" id="btn-import" data-t="opml.import"></button>
       <button class="link" id="btn-export" data-t="opml.export"></button>
     </div>
@@ -68,7 +70,7 @@
       </div>
     </div>
     <div class="p-right">
-      <button id="p-speed" class="pill" data-title="p.speed">1×</button>
+      <button id="p-speed" data-title="p.speed">1×</button>
       <button id="p-sleep" class="icon-btn" data-title="p.sleep"></button>
       <button id="p-video" class="icon-btn" data-title="p.video"></button>
       <button id="p-queue" class="icon-btn" data-title="p.queue"></button>

@@ -55,7 +55,7 @@ const INTERVALS = { never: 0, '1h': 3600e3, '6h': 6 * 3600e3, '12h': 12 * 3600e3
 // Allowed skip distances (seconds) of the forward/back buttons
 const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
 // Default values of all settings. accent = button color: until the user picks a color (accentChosen) the default 'teal' applies.
-// autoDeleteDl = delete a downloaded episode after it has been played to the end, discoverOn = the 'Discover' view (and the search field) is available.
+// autoDeleteDl = delete a downloaded episode after it has been played to the end, discoverOn = the 'Discover' view (search in the Apple directory and charts) is available.
 // lastRefresh = time of the last full update (used for the interval)
 const DEFAULTS = { dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, lastRefresh: 0 };
 // Current settings in memory (saved to settings.json on every change)
@@ -560,6 +560,79 @@ function visibleResults(list) {
   return list.filter((r) => !blocked.has(normUrl(r.feedUrl))).map((r, i) => ({ ...r, rank: i, showId: subs.get(normUrl(r.feedUrl)) || null }));
 }
 
+// Search in the Apple directory. The user chooses which fields are searched (fields = { name, eps, desc }, missing = all three):
+//   name = podcast name (attribute titleTerm), desc = podcast description (attribute descriptionTerm),
+//   eps  = episode titles (entity podcastEpisode; the hits are turned into their podcasts).
+// Apple has no list that spans all countries: every request is answered by the directory of one country (storefront). For the
+// option 'all countries' the search therefore asks the directories of several large storefronts and merges the results; because a
+// podcast is normally listed in every storefront, this finds podcasts from all countries. Requests are limited to two at a time and
+// cached for an hour (the Search API answers too many requests in a short time with errors).
+const ALL_STORES = ['us', 'gb', 'de', 'fr', 'es', 'it', 'br', 'jp'];
+const itunesLimit = limiter(2);
+const searchCache = new Map(); // key 'country|field|term' -> { t, v }
+// One request to the Search API (with cache). field = 'name' | 'desc' | 'eps'. If Apple rejects the attribute, the request is repeated
+// without it (then the term is searched in all fields of the entity).
+async function itunesSearch(term, c, field) {
+  const key = c + '|' + field + '|' + term.toLowerCase();
+  const hit = searchCache.get(key);
+  if (hit && Date.now() - hit.t < 3600e3) return hit.v;
+  const base = `https://itunes.apple.com/search?media=podcast&limit=200&country=${c}&term=${encodeURIComponent(term)}&entity=${field === 'eps' ? 'podcastEpisode' : 'podcast'}`;
+  const attr = { name: 'titleTerm', desc: 'descriptionTerm', eps: 'titleTerm' }[field];
+  let r = await itunesLimit(() => fetchWithTimeout(base + '&attribute=' + attr, {}, 20000));
+  if (r.status === 400) r = await itunesLimit(() => fetchWithTimeout(base, {}, 20000));
+  if (!r.ok) throw new Error('Search unavailable');
+  const v = ((await r.json()).results || []).filter((x) => x.feedUrl);
+  if (searchCache.size > 300) searchCache.clear();
+  searchCache.set(key, { t: Date.now(), v });
+  return v;
+}
+// Turns episode hits into podcast records: the full podcast data (number of episodes, categories, publisher) is looked up by id
+// (100 ids per request); if the lookup fails, the data contained in the episode hit is used.
+async function podcastsOfEpisodes(eps, c) {
+  const ids = [...new Set(eps.map((e) => e.collectionId).filter(Boolean))];
+  const byId = new Map();
+  for (let i = 0; i < ids.length; i += 100) {
+    try {
+      const r = await itunesLimit(() => fetchWithTimeout(`https://itunes.apple.com/lookup?id=${ids.slice(i, i + 100).join(',')}&country=${c}`, {}, 20000));
+      if (r.ok) for (const x of (await r.json()).results || []) byId.set(x.collectionId, x);
+    } catch { /* keep the data of the episode hits */ }
+  }
+  return ids.map((id) => {
+    const full = byId.get(id);
+    if (full && full.feedUrl) return full;
+    const e = eps.find((x) => x.collectionId === id);
+    return { collectionId: id, collectionName: e.collectionName, artistName: e.artistName || '', artworkUrl600: e.artworkUrl600 || e.artworkUrl160, feedUrl: e.feedUrl,
+      genreIds: (e.genres || []).map((g) => g && g.id).filter(Boolean), trackCount: 0, releaseDate: e.releaseDate };
+  });
+}
+// The whole search: one request per field and storefront; the results are merged in the order podcast name, description, episode titles
+// (and within each field the user's country first), duplicates (same feed address) are dropped. At most 1000 results.
+// Throws only if every request failed; single failed requests (e.g. one storefront) are skipped.
+async function directorySearch(term, countryCode, fields) {
+  const f = fields || {};
+  const chosen = ['name', 'desc', 'eps'].filter((k) => f[k] !== false);
+  if (!chosen.length || !term) return [];
+  const stores = countryCode === 'all' ? [...new Set([country(), ...ALL_STORES])] : [validCountry(countryCode)];
+  const jobs = [];
+  for (const field of chosen) for (const c of stores) jobs.push({ field, c });
+  const settled = await Promise.allSettled(jobs.map(async ({ field, c }) => {
+    const res = await itunesSearch(term, c, field);
+    return field === 'eps' ? podcastsOfEpisodes(res, c) : res;
+  }));
+  if (settled.every((x) => x.status === 'rejected')) throw new Error('Search unavailable');
+  const seen = new Set(), out = [];
+  for (const x of settled) {
+    if (x.status !== 'fulfilled') continue;
+    for (const r of x.value) {
+      const k = normUrl(r.feedUrl);
+      if (!r.feedUrl || seen.has(k)) continue;
+      seen.add(k); out.push(mapITunes(r));
+      if (out.length >= 1000) return out;
+    }
+  }
+  return out;
+}
+
 // IPC: answers to requests from the UI (ipcMain.handle). Each function corresponds to an entry in preload.js.
 /* ---------- IPC ---------- */
 // Registers a request handler. If the database is already closed (e.g. while quitting), null is returned instead of an error.
@@ -664,6 +737,21 @@ function registerIpc() {
       (SELECT COUNT(*) FROM episodes e WHERE e.show_id=s.id AND e.played=0 AND e.pub_date > s.added_at - 1209600000) AS unplayed,
       (SELECT MAX(pub_date) FROM episodes e WHERE e.show_id=s.id) AS latest
     FROM shows s WHERE s.subscribed=1 ORDER BY latest DESC`));
+  // Search in the subscribed shows ('Shows' view): ids of the shows that contain the text q in the fields chosen by the user
+  // (fields = { name, eps, desc }, missing = all three): name = show title, eps = the title of one of its episodes,
+  // desc = the show description or the start of one of its episode descriptions (the same fields as searchCond in db.js)
+  handle('shows:search', (q, fields) => {
+    q = String(q || '').trim(); if (!q) return [];
+    const f = fields || {}, on = (k) => f[k] !== false;
+    const like = '%' + q.replace(/[\\%_]/g, (m) => '\\' + m) + '%';
+    const ep = (col) => `EXISTS (SELECT 1 FROM episodes e WHERE e.show_id = s.id AND e.${col} LIKE ? ESCAPE '\\')`;
+    const conds = [];
+    if (on('name')) conds.push("s.title LIKE ? ESCAPE '\\'");
+    if (on('eps')) conds.push(ep('title'));
+    if (on('desc')) conds.push("s.description LIKE ? ESCAPE '\\'", ep('snippet'));
+    if (!conds.length) return [];
+    return all(`SELECT s.id FROM shows s WHERE s.subscribed = 1 AND (${conds.join(' OR ')})`, ...conds.map(() => like)).map((r) => r.id);
+  });
   // One show with its episode count (detail page)
   handle('shows:get', (id) => get('SELECT s.*, (SELECT COUNT(*) FROM episodes WHERE show_id=s.id) AS ep_count FROM shows s WHERE id=?', id));
   // Preview of a show by feed URL (without subscribing); if it is already subscribed, the existing one is opened
@@ -779,11 +867,10 @@ function registerIpc() {
     dataChanged();
   });
 
-  // Podcast search (iTunes Search API, at most 200 results). opts = { country }
+  // Podcast search in the Apple directory (see directorySearch). opts = { country ('all' = all countries), fields }
   handle('search:query', async (term, opts) => {
-    const r = await fetchWithTimeout(`https://itunes.apple.com/search?media=podcast&entity=podcast&limit=200&country=${validCountry(opts && opts.country)}&term=${encodeURIComponent(String(term))}`, {}, 20000);
-    if (!r.ok) throw new Error('Search unavailable');
-    return visibleResults((await r.json()).results.filter((x) => x.feedUrl).map(mapITunes));
+    const o = opts || {};
+    return visibleResults(await directorySearch(String(term || '').trim().slice(0, 200), o.country === 'all' ? 'all' : validCountry(o.country), o.fields));
   });
   // Top charts (see topCharts). opts = { country, genre } (genre 0 = all categories)
   handle('search:top', async (opts) => {
