@@ -1,0 +1,50 @@
+# Builds the installable packages of Podiverse on GitHub's own machines, so that each platform is built on its own system:
+#   macOS   -> .dmg + .zip, for Apple silicon (arm64) and Intel (x64)
+#   Windows -> NSIS installer + portable .exe
+#   Linux   -> AppImage + .deb
+# Started by hand (Actions tab -> "Build" -> "Run workflow") or by pushing a tag such as v1.5.1.
+# The packages are attached to the run as downloadable artifacts. They are not signed (no certificates are configured).
+name: Build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            args: --mac --arm64 --x64
+            name: mac
+          - os: windows-latest
+            args: --win
+            name: windows
+          - os: ubuntu-latest
+            args: --linux
+            name: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # --publish never: only build, do not upload to a release. Without a certificate the macOS build stays unsigned.
+      - run: npx electron-builder ${{ matrix.args }} --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Podiverse-${{ matrix.name }}
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/*.exe
+            dist/*.AppImage
+            dist/*.deb
+          if-no-files-found: error
