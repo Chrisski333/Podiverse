@@ -155,6 +155,9 @@ function fmtClock(sec) {
 // File size in MB or GB
 const fmtBytes = (b) => (b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFixed(0) + ' MB');
 
+// Readable text of an error from the main process: Electron prefixes it with "Error invoking remote method '<channel>': Error: ",
+// which only matters to developers
+const errText = (e) => String((e && e.message) || e).replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^(\w*Error):\s*/, '');
 // Toast: short status message at the bottom edge, disappears after 2.6 s
 let toastT;
 function toast(msg) {
@@ -378,7 +381,7 @@ async function go(route, { replace = false } = {}) {
   main.replaceChildren();
   main.scrollTop = 0;
   try { await (VIEWS[route.name] || VIEWS.home)(route); }
-  catch (e) { main.replaceChildren(h('div', { class: 'empty' }, h('h3', null, t('err.title')), String(e.message || e))); }
+  catch (e) { main.replaceChildren(h('div', { class: 'empty' }, h('h3', null, t('err.title')), errText(e))); }
 }
 // Back to the previous view (or to the start page)
 function back() { const r = state.history.pop(); if (r) go(r, { replace: true }); else go({ name: 'home' }, { replace: true }); }
@@ -629,7 +632,7 @@ function pageHead(title, sub, extra) {
 // Context menu of a show (right click in the overview): refresh feed, play/download latest episode, information, unsubscribe
 function showMenu(s, x, y) {
   popup(x, y, [
-    { label: t('sm.refresh'), icon: 'refresh', run: async () => { toast(t('show.refreshing')); try { await api.shows.refresh(s.id); toast(t('show.refreshed')); } catch (e) { toast(t('show.error', { e: e.message })); } } },
+    { label: t('sm.refresh'), icon: 'refresh', run: async () => { toast(t('show.refreshing')); try { await api.shows.refresh(s.id); toast(t('show.refreshed')); } catch (e) { toast(t('show.error', { e: errText(e) })); } } },
     '-',
     { label: t('sm.playLatest'), icon: 'play', run: async () => { const id = await api.shows.latestEp(s.id); if (id) playEpisode(id); else toast(t('sm.noEps')); } },
     { label: t('sm.dlLatest'), icon: 'download', run: async () => {
@@ -809,7 +812,7 @@ const VIEWS = {
       h('div', { class: 'show-head' }, cover(s.image_url),
         h('div', { style: 'flex:1;min-width:0' }, h('h1', null, s.title), h('div', { class: 'au' }, [s.author, showCats(s)[0]].filter(Boolean).join(' · ')), desc, more,
           h('div', { class: 'btns' }, subBtn,
-            h('button', { class: 'btn sec', onclick: async () => { toast(t('show.refreshing')); try { await api.shows.refresh(s.id); toast(t('show.refreshed')); } catch (e) { toast(t('show.error', { e: e.message })); } } }, ic('refresh', 16), t('show.refresh')),
+            h('button', { class: 'btn sec', onclick: async () => { toast(t('show.refreshing')); try { await api.shows.refresh(s.id); toast(t('show.refreshed')); } catch (e) { toast(t('show.error', { e: errText(e) })); } } }, ic('refresh', 16), t('show.refresh')),
             subscribed ? auto : null,
             subscribed ? h('button', { class: 'btn sec', onclick: async () => { await api.shows.markAllPlayed(s.id); } }, t('show.markAll')) : null))),
       h('div', { class: 'page-h', style: 'margin-top:8px' }, h('h2', { class: 'sec', style: 'margin:0' }, t('show.eps', { n: s.ep_count })), q ? h('span', { class: 'sub' }, searchSub(q)) : null),
@@ -838,7 +841,7 @@ const VIEWS = {
     const resTile = (r) => {
       const tile = h('div', { class: 'tile' + (r.showId ? ' subd' : ''), onclick: async () => {
         if (r.showId) { go({ name: 'show', id: r.showId }); return; }
-        toast(t('disc.loadShow')); try { const id = await api.shows.preview(r.feedUrl); go({ name: 'show', id }); } catch (e) { toast(t('disc.feedErr', { e: e.message })); }
+        toast(t('disc.loadShow')); try { const id = await api.shows.preview(r.feedUrl); go({ name: 'show', id }); } catch (e) { toast(t('disc.feedErr', { e: errText(e) })); }
       }, oncontextmenu: (ev) => { ev.preventDefault(); resMenu(r, ev.clientX, ev.clientY); } },
       cover(r.image), h('div', { class: 't' }, r.title), h('div', { class: 'a' }, r.author || ' '));
       if (r.showId) tile.firstChild.append(h('span', { class: 'subbadge', title: t('show.subscribed'), html: icon('check', 12) }));
@@ -853,10 +856,10 @@ const VIEWS = {
           ? { label: t('disc.unsub'), icon: 'trash', run: async () => { await api.shows.unsubscribe(r.showId); r.showId = null; await loadShows(); updateBadges(); toast(t('sm.unsubDone', { t: r.title })); refreshTile(r); } }
           : { label: t('disc.sub'), icon: 'plus', run: async () => {
             try { const res = await api.shows.subscribe(r.feedUrl); r.showId = res.showId; await loadShows(); updateBadges(); toast(res.duplicate ? t('dupe.added', { t: r.title }) : t('disc.added', { t: r.title })); refreshTile(r); }
-            catch (e) { toast(t('disc.feedErr', { e: e.message })); } } },
+            catch (e) { toast(t('disc.feedErr', { e: errText(e) })); } } },
         '-',
         { label: t('sm.info'), icon: 'info', run: async () => {
-          try { let id = r.showId; if (!id) { toast(t('disc.loadShow')); id = await api.shows.preview(r.feedUrl); } openShowInfo(id); } catch (e) { toast(t('disc.feedErr', { e: e.message })); } } },
+          try { let id = r.showId; if (!id) { toast(t('disc.loadShow')); id = await api.shows.preview(r.feedUrl); } openShowInfo(id); } catch (e) { toast(t('disc.feedErr', { e: errText(e) })); } } },
         { label: t('disc.block'), icon: 'close', run: async () => { await api.discover.block(r.feedUrl, r.title); results = results.filter((x2) => x2 !== r); toast(t('disc.blocked')); bar(); draw(); } },
       ]);
     }
@@ -891,7 +894,7 @@ const VIEWS = {
       gridHost.replaceChildren(h('div', { class: 'empty' }, t('disc.loading')));
       try { results = await (q ? api.search.query(q, { country: searchCountry(), fields }) : api.search.top({ country: countryNow(), genre: D.genre })); }
       catch (e) {
-        gridHost.replaceChildren(h('div', { class: 'empty' }, h('h3', null, t('disc.noConn')), String(e.message || e), h('div', { style: 'margin-top:12px;font-size:13px' }, t('disc.hint')),
+        gridHost.replaceChildren(h('div', { class: 'empty' }, h('h3', null, t('disc.noConn')), errText(e), h('div', { style: 'margin-top:12px;font-size:13px' }, t('disc.hint')),
           h('div', { style: 'margin-top:14px' }, h('button', { class: 'btn sec', onclick: load }, t('disc.retry')))));
         return;
       }
@@ -1426,7 +1429,7 @@ function openAddFeed() {
       closeOverlay(); await loadShows(); updateBadges();
       toast(r.duplicate ? t('dupe.added', { t: r.title }) : t('disc.added', { t: r.title || url }));
       go({ name: 'show', id: r.showId });
-    } catch (e) { goBtn.disabled = false; err.textContent = t('disc.feedErr', { e: e.message || e }); }
+    } catch (e) { goBtn.disabled = false; err.textContent = t('disc.feedErr', { e: errText(e) }); }
   };
   goBtn.onclick = submit;
   inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
@@ -1479,7 +1482,7 @@ async function openShowInfo(id) {
       i.edited ? h('button', { class: 'btn sec reset', onclick: async (ev) => {
         ev.target.disabled = true;
         try { await api.shows.resetInfo(i.id); closeOverlay(); await loadShows(); updateBadges(); toast(t('info.resetDone')); if (state.route && ['shows', 'show'].includes(state.route.name)) rerender(); }
-        catch (e) { ev.target.disabled = false; toast(t('show.error', { e: e.message })); }
+        catch (e) { ev.target.disabled = false; toast(t('show.error', { e: errText(e) })); }
       } }, t('info.reset')) : null,
       h('button', { class: 'btn sec', onclick: closeOverlay }, t('info.cancel')), h('button', { class: 'btn', onclick: save }, t('info.save'))));
   overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));

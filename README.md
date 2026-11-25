@@ -49,6 +49,9 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   "All countries" (default): Apple has no list across all countries, so the search asks several large storefronts and merges the results.
   Results can be filtered (category, hide subscribed) and sorted; subscribed podcasts are marked with a check mark. Right click on a podcast: subscribe / unsubscribe,
   information, or "do not suggest again" (the list of hidden podcasts can be reset in the settings). The whole view can be switched off in the settings
+- **Malformed feeds**: simple XML defects are corrected automatically so that such podcasts can still be subscribed - unescaped HTML or `<`
+  in titles/descriptions (would otherwise hide episodes), stray `<?` (e.g. `<?php`), an XML declaration without `?>`, junk before or after the
+  document and unclosed CDATA sections (see "Repair of malformed feeds" in `src/feedworker.js`)
 - **Library**: shows, latest episodes, up next (queue), saved, downloaded. "Latest episodes" shows the episodes published within the period chosen in the
   settings (since the last update, 24 h, 48 h, 7 days (default), 14 days, last month, unlimited); "since the last update" means published after the
   full update before the most recent one, i.e. the episodes the most recent update brought

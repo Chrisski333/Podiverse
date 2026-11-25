@@ -45,13 +45,74 @@ function parseDuration(v) {
   return Math.round(sec);
 }
 
+/* ---------- Repair of malformed feeds ---------- */
+// Many podcast feeds are not well-formed XML. Simple defects are corrected automatically so that such podcasts can still be subscribed:
+//   wrapTextElements()  text elements (title, description, summary, content:encoded, ...) whose content contains raw markup - e.g.
+//                       unescaped HTML such as <br>, '<' in the text or '<?php' - get their content wrapped in CDATA. Otherwise the parser
+//                       either fails or, worse, silently takes the HTML for feed elements, so that e.g. the audio file of an episode is lost.
+//                       Applied to every feed; it only touches elements that contain raw markup, well-formed feeds stay unchanged.
+//   repairXml()         used only when the feed cannot be parsed: removes everything before the first '<' (BOM, PHP warnings) and after the
+//                       closing </rss> / </opml>, completes an XML declaration without '?>', closes unclosed CDATA sections and escapes
+//                       stray '<?' that do not start a complete processing instruction.
+// Text elements whose content is protected by wrapTextElements (also with the itunes: prefix, see TEXT_RE)
+const TEXT_TAGS = ['title', 'description', 'summary', 'subtitle', 'content:encoded', 'copyright', 'author', 'itunes:title', 'itunes:summary', 'itunes:subtitle', 'itunes:author'];
+// <tag attrs>content</tag> - not for self-closing elements (<tag/> or <tag />)
+const TEXT_RE = new RegExp(`<(${TEXT_TAGS.join('|')})((?:\\s[^>]*[^/>])|\\s)?>([\\s\\S]*?)</\\1\\s*>`, 'g');
+// Complete CDATA sections (their content is taken literally)
+const CDATA_RE = /<!\[CDATA\[([\s\S]*?)\]\]>/g;
+// Text as one CDATA section; ']]>' inside the text is split so that it does not end the section early
+const asCdata = (text) => '<![CDATA[' + text.replace(/\]\]>/g, ']]]]><![CDATA[>') + ']]>';
+function wrapTextElements(xml) {
+  return xml.replace(TEXT_RE, (m, tag, attrs, inner) => {
+    // Only raw markup outside CDATA needs protection (comments in the text are left out as well)
+    const outside = inner.replace(CDATA_RE, '').replace(/<!--[\s\S]*?-->/g, '');
+    if (!outside.includes('<')) return m;
+    // The text of the existing CDATA sections is kept as it is, the rest becomes part of one new CDATA section
+    // (the opening of a CDATA section that is never closed is dropped)
+    return `<${tag}${attrs || ''}>${asCdata(inner.replace(CDATA_RE, (_, c) => c).replace(/<!\[CDATA\[/g, ''))}</${tag}>`;
+  });
+}
+function repairXml(xml) {
+  let s = xml;
+  // Junk before the first tag (byte order mark, PHP warnings, empty lines) and after the end of the document
+  const first = s.indexOf('<'); if (first > 0) s = s.slice(first);
+  const end = Math.max(s.toLowerCase().lastIndexOf('</rss>') + 6, s.toLowerCase().lastIndexOf('</opml>') + 7);
+  if (end > 6) s = s.slice(0, end);
+  // XML declaration without the closing '?' (<?xml version="1.0">)
+  s = s.replace(/^<\?xml([^>]*?)\?\s*>|^<\?xml([^>]*)>/i, (m, a, b) => `<?xml${a !== undefined ? a : b}?>`);
+  // Unclosed CDATA section: close it before the next closing tag
+  let out = '', pos = 0;
+  for (;;) {
+    const st = s.indexOf('<![CDATA[', pos);
+    if (st < 0) { out += s.slice(pos); break; }
+    const en = s.indexOf(']]>', st + 9), next = s.indexOf('<![CDATA[', st + 9);
+    if (en >= 0 && (next < 0 || en < next)) { out += s.slice(pos, en + 3); pos = en + 3; continue; }
+    const close = s.indexOf('</', st + 9);
+    const cut = close >= 0 && (next < 0 || close < next) ? close : next >= 0 ? next : s.length;
+    out += s.slice(pos, cut) + ']]>'; pos = cut;
+  }
+  s = out;
+  // Stray '<?' outside CDATA and comments: a processing instruction is only kept if it is complete ('?>' before the next '<')
+  return s.split(/(<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->)/).map((part, i) => (i % 2 ? part
+    : part.replace(/<\?/g, (m, at) => { const q = part.indexOf('?>', at + 2), lt = part.indexOf('<', at + 2); return q >= 0 && (lt < 0 || q < lt) ? m : '&lt;?'; }))).join('');
+}
+// Parses XML; if that fails, the repaired document is parsed. If the repair does not help either, the original error is reported.
+function parseLenient(xml, repairText) {
+  const src = repairText ? wrapTextElements(xml) : xml;
+  try { return parser.parse(src); }
+  catch (e) {
+    try { return parser.parse(repairText ? wrapTextElements(repairXml(xml)) : repairXml(xml)); } catch { throw e; }
+  }
+}
+
 // File extensions by which a video podcast is recognised
 const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv)(\?|$)/i;
 
-// Parses an RSS feed: returns { show, episodes }. Throws an error if there is no valid podcast feed.
+// Parses an RSS feed: returns { show, episodes }. Throws an error if there is no valid podcast feed. Malformed feeds are repaired first
+// as far as possible (see parseLenient).
 // Show data: title, author/publisher, description, cover, link, copyright, categories (all top-level categories), language (main part only, e.g. 'en-US' -> 'en').
 function parse(xml) {
-  const doc = parser.parse(xml);
+  const doc = parseLenient(xml, true);
   const ch = doc && doc.rss && doc.rss.channel;
   const channel = Array.isArray(ch) ? ch[0] : ch;
   if (!channel) throw new Error('Not a valid podcast feed');
@@ -107,7 +168,7 @@ parentPort.on('message', ({ id, xml, outlines }) => {
   try {
     if (outlines) {
       // OPML: collect all <outline> entries with a feed address (xmlUrl) - also from nested folders; the spelling of the attribute is handled generously
-      const doc = parser.parse(xml);
+      const doc = parseLenient(xml, false);
       const out = [];
       (function walk(o) {
         if (!o) return;
