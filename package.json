@@ -1,6 +1,6 @@
 {
   "name": "podiverse",
-  "version": "1.5.2",
+  "version": "1.5.3",
   "description": "Podiverse - subscribe to, download and listen to podcasts (audio and video)",
   "main": "src/main.js",
   "scripts": {
@@ -12,6 +12,7 @@
     "icon": "node tools/make-icon.js"
   },
   "license": "MIT",
+  "author": "Podiverse",
   "type": "commonjs",
   "dependencies": {
     "fast-xml-parser": "^5.12.1"
@@ -63,5 +64,8 @@
   },
   "overrides": {
     "minimatch@>=7.0.0 <11.0.1": "^11.0.9"
+  },
+  "allowScripts": {
+    "electron-winstaller": true
   }
 }

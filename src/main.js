@@ -59,9 +59,9 @@ const LATEST_RANGES = { refresh: -1, '24h': 864e5, '48h': 2 * 864e5, '7d': 7 * 8
 const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
 // Default values of all settings. accent = button color: until the user picks a color (accentChosen) the default 'teal' applies.
 // autoDeleteDl = delete a downloaded episode after it has been played to the end, discoverOn = the 'Discover' view (search in the Apple directory and charts) is available.
-// latestRange = period of the 'Latest episodes' view (see LATEST_RANGES), lastRefresh = time of the last full update (used for the interval),
+// confirmUnsub = ask before unsubscribing from a podcast, latestRange = period of the 'Latest episodes' view (see LATEST_RANGES), lastRefresh = time of the last full update (used for the interval),
 // prevRefresh = time of the full update before it (start of the period 'since the last update')
-const DEFAULTS = { dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', lastRefresh: 0, prevRefresh: 0 };
+const DEFAULTS = { dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
 // Current settings in memory (saved to settings.json on every change)
 let settings = { ...DEFAULTS };
 // Path of the settings file inside the data folder
@@ -87,6 +87,7 @@ function setSettings(p, save = true) {
   if (typeof p.autoDeleteDl === 'boolean') settings.autoDeleteDl = p.autoDeleteDl;
   if (typeof p.discoverOn === 'boolean') settings.discoverOn = p.discoverOn;
   if (p.latestRange in LATEST_RANGES) settings.latestRange = p.latestRange;
+  if (typeof p.confirmUnsub === 'boolean') settings.confirmUnsub = p.confirmUnsub;
   if (Number.isFinite(p.lastRefresh)) settings.lastRefresh = p.lastRefresh;
   if (Number.isFinite(p.prevRefresh)) settings.prevRefresh = p.prevRefresh;
   if (save) { try { fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch { /* the settings cannot be saved (e.g. read-only folder): keep working with the values in memory */ } }
@@ -104,7 +105,7 @@ function applyTheme() {
   if (win && !win.isDestroyed()) win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff');
 }
 // Settings that are passed on to the UI (including the system languages for automatic language detection, and the program version)
-const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'teal', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn, latestRange: settings.latestRange,
+const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'teal', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn, latestRange: settings.latestRange, confirmUnsub: settings.confirmUnsub,
   systemLangs: [...app.getPreferredSystemLanguages(), app.getLocale()], version: app.getVersion() });
 // Start time of the program (for the delayed catch-up update)
 const STARTED = Date.now();
@@ -217,14 +218,64 @@ function parseInWorker(xml, outlines = false) {
 /* ---------- Feeds ---------- */
 // Loads a feed. With ETag/Last-Modified (conditional request) the server answers unchanged feeds with just 304 -> {notModified:true}.
 // Otherwise: the feed text plus ETag/Last-Modified for the next conditional request.
+// GET request for feeds via net.request (not net.fetch): unlike net.fetch it reports every redirect with its status code, which is needed to
+// recognise a permanent move of a feed. Resolves to { status, headers (lower-case names), body (Buffer), hops: [{ code, to }] };
+// rejects on network errors (e.g. 'net::ERR_NAME_NOT_RESOLVED') and after ms milliseconds without completion ('Timeout').
+function httpGet(url, headers, ms = 30000) {
+  return new Promise((resolve, reject) => {
+    const hops = [];
+    const req = net.request({ url, redirect: 'manual' });
+    const timer = setTimeout(() => { req.abort(); reject(new Error('Timeout')); }, ms);
+    const fail = (e) => { clearTimeout(timer); reject(e); };
+    for (const [k, v] of Object.entries(headers)) req.setHeader(k, v);
+    req.on('redirect', (code, _method, to) => { hops.push({ code, to }); req.followRedirect(); });
+    req.on('response', (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        clearTimeout(timer);
+        const h = {}; for (const [k, v] of Object.entries(res.headers)) h[k.toLowerCase()] = Array.isArray(v) ? v[0] : v;
+        resolve({ status: res.statusCode, headers: h, body: Buffer.concat(chunks), hops });
+      });
+      res.on('error', fail);
+    });
+    req.on('error', fail);
+    req.end();
+  });
+}
+// Loads a feed (conditionally with ETag / Last-Modified if given). Returns { notModified } or { text, etag, lm } and in both cases movedTo:
+// the new address if the feed was reached only through permanent redirects (301/308 on every step), otherwise null.
 async function fetchFeed(url, cond = {}) {
   const headers = { 'User-Agent': UA, Accept: 'application/rss+xml, application/xml, text/xml, */*' };
   if (cond.etag) headers['If-None-Match'] = cond.etag;
   if (cond.lm) headers['If-Modified-Since'] = cond.lm;
-  const res = await fetchWithTimeout(url, { headers });
-  if (res.status === 304) return { notModified: true };
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  return { text: await res.text(), etag: res.headers.get('etag'), lm: res.headers.get('last-modified') };
+  const res = await httpGet(url, headers);
+  const movedTo = res.hops.length && res.hops.every((h) => h.code === 301 || h.code === 308) ? res.hops[res.hops.length - 1].to : null;
+  if (res.status === 304) return { notModified: true, movedTo };
+  if (res.status < 200 || res.status >= 300) throw new Error('HTTP ' + res.status);
+  return { text: decodeFeed(res.body, res.headers['content-type']), etag: res.headers.etag || null, lm: res.headers['last-modified'] || null, movedTo };
+}
+// Turns the bytes of a feed into text in the right character encoding. Order: byte order mark, UTF-16 without a mark (recognised by '<'
+// followed by a zero byte), the charset of the Content-Type header, the encoding of the XML declaration, otherwise UTF-8.
+// Many servers declare ISO-8859-1/Windows-1252 although the feed is UTF-8: a declared single-byte encoding is therefore only used if the
+// bytes are not valid UTF-8. (Before, every feed was read as UTF-8, so umlauts of Latin-1 feeds broke and UTF-16 feeds could not be read.)
+function decodeFeed(buf, contentType) {
+  const dec = (label, bytes = buf) => { try { return new TextDecoder(label).decode(bytes); } catch { return null; } };
+  if (buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) return dec('utf-8', buf.subarray(3));
+  if (buf[0] === 0xff && buf[1] === 0xfe) return dec('utf-16le', buf.subarray(2));
+  if (buf[0] === 0xfe && buf[1] === 0xff) return dec('utf-16be', buf.subarray(2));
+  if (buf[0] === 0x3c && buf[1] === 0 && buf[2] === 0x3f && buf[3] === 0) return dec('utf-16le');
+  if (buf[0] === 0 && buf[1] === 0x3c && buf[2] === 0 && buf[3] === 0x3f) return dec('utf-16be');
+  const fromHeader = /charset\s*=\s*"?([\w.:-]+)/i.exec(contentType || '');
+  const fromDecl = /^\s*<\?xml[^>]*\bencoding\s*=\s*["']?([\w.:-]+)/i.exec(buf.subarray(0, 300).toString('latin1'));
+  const label = ((fromHeader && fromHeader[1]) || (fromDecl && fromDecl[1]) || 'utf-8').toLowerCase();
+  if (!/^utf-?8$/.test(label)) {
+    let utf8 = null;
+    try { utf8 = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { /* not valid UTF-8: the declared encoding is right */ }
+    if (utf8 !== null && !/^utf-?16/.test(label)) return utf8;
+    const other = dec(label); if (other !== null) return other;
+  }
+  return dec('utf-8');
 }
 
 // applyFeed: writes the show and episodes of a parsed feed in one database transaction (all or nothing).
@@ -314,6 +365,8 @@ async function loadFeed(feedUrl, opts = {}) {
   if (!/^https?:\/\//i.test(feedUrl)) throw new Error('Invalid feed URL');
   if (opts.subscribe) { const d = findSubscribedByUrl(feedUrl); if (d) return dupResult(d); }
   const meta = await fetchFeed(feedUrl);
+  // A feed that moved for good (permanent redirect) is stored under its new address right away
+  if (meta.movedTo && /^https?:\/\//i.test(meta.movedTo)) feedUrl = meta.movedTo;
   const parsed = await parseInWorker(meta.text);
   if (opts.subscribe) { // the check and the write follow each other synchronously -> no race during a parallel import
     const d = findSubscribedByUrl(feedUrl) || findSubscribedByName(parsed.show.title, parsed.show.author, null);
@@ -322,20 +375,74 @@ async function loadFeed(feedUrl, opts = {}) {
   return applyFeed(feedUrl, parsed, meta, opts);
 }
 
+/* ---------- Unreachable and moved feeds ---------- */
+// Every update of a show is recorded: on success the failure counters are reset (last_refresh = time of the last successful update),
+// on failure fail_count / first_fail / last_fail / last_error / fail_perm are set. fail_perm = 1 if the error points to a feed that is gone
+// for good: HTTP 404 or 410, a domain that does not exist any more, or a server that returns something other than a podcast feed.
+const PERMANENT_ERR = /HTTP (404|410)\b|ERR_NAME_NOT_RESOLVED|Not a valid podcast feed/;
+// A show counts as permanently unreachable after at least 3 failed attempts in a row if the failures have lasted 3 days with errors of the
+// permanent kind, or 30 days with any errors (e.g. a server that is switched off and only times out). Such shows are not updated at
+// startup any more and at most once a day (see refreshAll); the info window offers to try again or to look for a new address.
+const DEAD_PERM_MS = 3 * 864e5, DEAD_ANY_MS = 30 * 864e5;
+function isDead(s, now = Date.now()) {
+  return s.fail_count >= 3 && !!s.first_fail && ((s.fail_perm && now - s.first_fail >= DEAD_PERM_MS) || now - s.first_fail >= DEAD_ANY_MS);
+}
+function recordSuccess(id) {
+  db.prepare('UPDATE shows SET fail_count=0, first_fail=NULL, last_fail=NULL, last_error=NULL, fail_perm=0 WHERE id=?').run(id);
+}
+function recordFailure(id, e) {
+  const msg = String((e && e.message) || e).slice(0, 300), now = Date.now();
+  db.prepare('UPDATE shows SET fail_count=fail_count+1, first_fail=COALESCE(first_fail, ?), last_fail=?, last_error=?, fail_perm=? WHERE id=?')
+    .run(now, now, msg, PERMANENT_ERR.test(msg) ? 1 : 0, id);
+}
+// Moves a show to a new feed address (permanent redirect or <itunes:new-feed-url>). Not done if the address is the same, not a web address,
+// or already used by a subscribed show. A not subscribed preview of the new address is removed - unless it holds data of the user
+// (downloads, playback positions, saved episodes). Returns the new address or null.
+function moveFeedUrl(id, from, to) {
+  to = String(to || '').trim();
+  if (!/^https?:\/\//i.test(to) || to === from) return null;
+  const other = db.prepare('SELECT id, subscribed FROM shows WHERE feed_url=? AND id<>?').get(to, id);
+  if (other) {
+    if (other.subscribed || db.prepare('SELECT 1 FROM episodes WHERE show_id=? AND (dl_state IS NOT NULL OR position>0 OR saved=1) LIMIT 1').get(other.id)) return null;
+    db.prepare('DELETE FROM shows WHERE id=?').run(other.id);
+  }
+  db.prepare('UPDATE shows SET feed_url=?, etag=NULL, last_modified=NULL WHERE id=?').run(to, id);
+  return to;
+}
+
 // Updates a show. Without 'force' the request is conditional (saves data). If 'Download new episodes automatically' is on,
-// up to 3 new episodes start downloading automatically.
+// up to 3 new episodes start downloading automatically. Success and failure are recorded (see above). A feed that moved for good is
+// followed: a permanent redirect changes the stored address right away; an address announced in <itunes:new-feed-url> is adopted once
+// it has been loaded successfully.
 async function refreshShow(id, force) {
   const s = db.prepare('SELECT * FROM shows WHERE id=?').get(id);
   if (!s) return { newIds: [] };
-  const meta = await fetchFeed(s.feed_url, force ? {} : { etag: s.etag, lm: s.last_modified });
-  if (meta.notModified) {
-    db.prepare('UPDATE shows SET last_refresh=? WHERE id=?').run(Date.now(), id);
-    return { newIds: [] };
+  try {
+    const meta = await fetchFeed(s.feed_url, force ? {} : { etag: s.etag, lm: s.last_modified });
+    const feedUrl = (meta.movedTo && moveFeedUrl(id, s.feed_url, meta.movedTo)) || s.feed_url;
+    if (meta.notModified) {
+      db.prepare('UPDATE shows SET last_refresh=? WHERE id=?').run(Date.now(), id);
+      recordSuccess(id);
+      return { newIds: [] };
+    }
+    const parsed = await parseInWorker(meta.text);
+    const r = applyFeed(feedUrl, parsed, meta);
+    recordSuccess(id);
+    const nu = parsed.show.newFeedUrl;
+    if (nu && /^https?:\/\//i.test(nu) && normUrl(nu) !== normUrl(feedUrl)) {
+      try {
+        const m2 = await fetchFeed(nu);
+        const p2 = await parseInWorker(m2.text);
+        const moved = moveFeedUrl(id, feedUrl, m2.movedTo || nu);
+        if (moved) r.newIds.push(...applyFeed(moved, p2, m2).newIds);
+      } catch { /* the announced address does not work (yet): keep the old one */ }
+    }
+    if (s.subscribed && s.auto_download) r.newIds.slice(0, 3).forEach((eid) => dl.start(eid));
+    return r;
+  } catch (e) {
+    recordFailure(id, e);
+    throw e;
   }
-  const parsed = await parseInWorker(meta.text);
-  const r = applyFeed(s.feed_url, parsed, meta);
-  if (s.subscribed && s.auto_download) r.newIds.slice(0, 3).forEach((eid) => dl.start(eid));
-  return r;
 }
 
 // Fetch at most 6 feeds at the same time
@@ -344,11 +451,15 @@ const feedLimit = limiter(6);
 let refreshing = false;
 // Updates all subscribed shows (the ones not updated for the longest time first) and reports progress to the UI.
 // The time is remembered so that the interval in autoRefreshTick counts correctly. Individual broken feeds do not abort anything.
-async function refreshAll(force = false) {
+// Permanently unreachable shows (see isDead) are skipped at startup (startup = true) and otherwise tried at most once a day
+// (a margin of one hour keeps a daily update interval from skipping them every second day).
+async function refreshAll(force = false, { startup = false } = {}) {
   if (refreshing) return;
   refreshing = true;
   setSettings({ prevRefresh: settings.lastRefresh, lastRefresh: Date.now() });
-  const ids = db.prepare('SELECT id FROM shows WHERE subscribed=1 ORDER BY last_refresh IS NOT NULL, last_refresh').all().map((r) => r.id);
+  const now = Date.now();
+  const ids = db.prepare('SELECT id, fail_count, first_fail, last_fail, fail_perm FROM shows WHERE subscribed=1 ORDER BY last_refresh IS NOT NULL, last_refresh').all()
+    .filter((r) => !isDead(r, now) || (!startup && now - (r.last_fail || 0) >= 23 * 3600e3)).map((r) => r.id);
   let done = 0;
   send('refresh:state', { running: true, done, total: ids.length });
   await Promise.all(ids.map((id) => feedLimit(async () => {
@@ -747,10 +858,12 @@ function withSince(sc) {
 // Registers all IPC handlers (once at startup)
 function registerIpc() {
   // Subscribed shows for the overview - including the number of new unplayed episodes (since 14 days before subscribing) and the date of the newest episode
+  // fail_count > 0 = the last update failed (warning sign on the tile), dead = permanently unreachable (see isDead)
   handle('shows:list', () => all(`SELECT s.id, s.feed_url, s.title, s.author, s.image_url, s.is_video, s.auto_download, s.language, s.cats, s.last_refresh,
+      s.fail_count, s.first_fail, s.last_fail, s.fail_perm,
       (SELECT COUNT(*) FROM episodes e WHERE e.show_id=s.id AND e.played=0 AND e.pub_date > s.added_at - 1209600000) AS unplayed,
       (SELECT MAX(pub_date) FROM episodes e WHERE e.show_id=s.id) AS latest
-    FROM shows s WHERE s.subscribed=1 ORDER BY latest DESC`));
+    FROM shows s WHERE s.subscribed=1 ORDER BY latest DESC`).map((s) => ({ ...s, dead: isDead(s) })));
   // Search in the subscribed shows ('Shows' view): ids of the shows that contain the text q in the fields chosen by the user
   // (fields = { name, eps, desc }, missing = all three): name = show title, eps = the title of one of its episodes,
   // desc = the show description or the start of one of its episode descriptions (the same fields as searchCond in db.js)
@@ -794,7 +907,8 @@ function registerIpc() {
   // Switches 'Download new episodes automatically' on/off for a show
   handle('shows:setAuto', (id, on) => { run('UPDATE shows SET auto_download=? WHERE id=?', on ? 1 : 0, id); });
   // Updates a single show (id) or all of them (id = null) without a conditional request
-  handle('shows:refresh', async (id) => { if (id) { await refreshShow(id, true); dataChanged(); } else await refreshAll(true); });
+  // (a single show is always tried, also if it is permanently unreachable - that is the 'Try again' of the info window)
+  handle('shows:refresh', async (id) => { if (id) { try { await refreshShow(id, true); } finally { dataChanged(); } } else await refreshAll(true); });
   // Id of the newest episode of a show (for the context menu 'Play/Download latest episode')
   handle('shows:latestEp', (id) => { const r = get('SELECT id FROM episodes WHERE show_id=? ORDER BY pub_date DESC, id DESC LIMIT 1', id); return r ? r.id : null; });
   // All details for the podcast info window, including episode count, unplayed episodes, date of the newest episode and whether manual changes exist
@@ -802,7 +916,9 @@ function registerIpc() {
     const s = get('SELECT * FROM shows WHERE id=?', id); if (!s) return null;
     const c = get('SELECT COUNT(*) AS n, SUM(played=0) AS u, MAX(pub_date) AS latest FROM episodes WHERE show_id=?', id);
     return { id: s.id, title: s.title, author: s.author || '', description: s.description || '', copyright: s.copyright || '', feed_url: s.feed_url, image_url: s.image_url,
-      language: s.language || '', cats: catsOf(s), auto_download: s.auto_download, added_at: s.added_at, last_refresh: s.last_refresh, edited: Object.keys(parseEdits(s.user_edits)).length > 0, ep_count: c.n, unplayed: c.u || 0, latest: c.latest || 0 };
+      language: s.language || '', cats: catsOf(s), auto_download: s.auto_download, added_at: s.added_at, last_refresh: s.last_refresh, edited: Object.keys(parseEdits(s.user_edits)).length > 0, ep_count: c.n, unplayed: c.u || 0, latest: c.latest || 0,
+      // update state: last successful update (last_refresh), failed attempts since then, last error and whether the show is permanently unreachable
+      subscribed: s.subscribed, fail_count: s.fail_count, first_fail: s.first_fail, last_error: s.last_error || '', dead: isDead(s) };
   });
   // Discard manual changes: reload the feed and take over its values (if that fails, nothing is changed)
   handle('shows:resetInfo', async (id) => {
@@ -1109,7 +1225,7 @@ app.whenReady().then(async () => {
     }
   });
   // Shortly after startup update all podcasts (if enabled); afterwards a timer checks every minute whether the interval has elapsed
-  setTimeout(() => { if (settings.onStart) refreshAll(false); }, 1500);
+  setTimeout(() => { if (settings.onStart) refreshAll(false, { startup: true }); }, 1500);
   setInterval(autoRefreshTick, 60e3);
 });
 

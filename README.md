@@ -51,7 +51,16 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   information, or "do not suggest again" (the list of hidden podcasts can be reset in the settings). The whole view can be switched off in the settings
 - **Malformed feeds**: simple XML defects are corrected automatically so that such podcasts can still be subscribed - unescaped HTML or `<`
   in titles/descriptions (would otherwise hide episodes), stray `<?` (e.g. `<?php`), an XML declaration without `?>`, junk before or after the
-  document and unclosed CDATA sections (see "Repair of malformed feeds" in `src/feedworker.js`)
+  document, unclosed CDATA sections, unquoted attributes, stray `<!`; if the parser silently loses episodes the repaired version is used.
+  Named HTML entities such as `&uuml;` are decoded, and the character encoding is detected (BOM, UTF-16, Content-Type header,
+  XML declaration; Latin-1 / Windows-1252 feeds are no longer read as UTF-8) (see "Repair of malformed feeds" in `src/feedworker.js`)
+- **Unreachable feeds**: every update is recorded. If the last update failed, a warning sign (button color) appears at the top left of the
+  tile; its tooltip names the last successful update. The info window shows the last successful update and the failed attempts since then.
+  A podcast counts as permanently unreachable after at least 3 failures in a row over 3 days with "gone" errors (HTTP 404/410, unknown domain,
+  no podcast feed) or over 30 days with any errors; it is then skipped at startup, tried at most once a day, and its info window offers
+  "Try again" and "Search the directory for a new address". Feeds that moved for good (redirect 301/308 or `<itunes:new-feed-url>`) are
+  followed and their new address is stored
+- **Unsubscribe**: also from the info window (bottom left); the app asks first (with "Don't ask again"; can be switched in the settings)
 - **Library**: shows, latest episodes, up next (queue), saved, downloaded. "Latest episodes" shows the episodes published within the period chosen in the
   settings (since the last update, 24 h, 48 h, 7 days (default), 14 days, last month, unlimited); "since the last update" means published after the
   full update before the most recent one, i.e. the episodes the most recent update brought
@@ -72,7 +81,7 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   Feeds that fail during the analysis get a second attempt; the ones that still fail are listed by name in a collapsible list.
   A "check again" link next to that list tries them once more (a single attempt per click) (e.g. after the connection or the server is back) and updates the lists and numbers.
   While the import is running in the background, a hint with the progress is shown in the sidebar
-- **Settings** (gear at the top right), in four tabs: Interface (language, appearance system/light/dark, button color), Podcasts (update interval, period of "Latest episodes", update at startup,
+- **Settings** (gear at the top right), in four tabs: Interface (language, appearance system/light/dark, button color), Podcasts (update interval, period of "Latest episodes", update at startup, ask before unsubscribing,
   Discover on/off, reset of hidden podcasts), Downloads (folder, parallel downloads, delete after playing), Other (skip distances, statistics)
 
 ## Performance with many podcasts

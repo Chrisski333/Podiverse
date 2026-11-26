@@ -63,6 +63,9 @@ const ICONS = {
   fwd30: `<path ${S} d="M12 5a8 8 0 1 0 7.5 5.2M12 2v6l4-3z"/><text x="12" y="16" font-size="7.5" font-weight="700" text-anchor="middle" fill="currentColor" stroke="none">30</text>`,
   info: `<circle ${S} cx="12" cy="12" r="9"/><path ${S} d="M12 11v5M12 8v.01"/>`,
   chart: `<path ${S} d="M5 20V10M12 20V4M19 20v-7"/>`,
+  // Warning sign of a show whose last update failed: triangle in the button color with a white edge (so that it stays visible on the cover
+  // placeholder, which has the same color) and a white exclamation mark
+  warn: '<path d="M12 2.6 22.8 21.4H1.2Z" fill="currentColor" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><path d="M12 9v5.8" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><circle cx="12" cy="18.1" r="1.5" fill="#fff"/>',
   sliders: `<path ${S} d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle ${S} cx="15" cy="7" r="2"/><circle ${S} cx="9" cy="17" r="2"/>`,
   gear: `<path ${S} d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle ${S} cx="12" cy="12" r="3"/>`,
 };
@@ -629,6 +632,34 @@ const DISC_SORT_KEYS = [['rank', 'sort.rank'], ['nameAsc', 'sort.nameAsc'], ['na
 function pageHead(title, sub, extra) {
   return h('div', { class: 'page-h' }, h('h1', null, title), sub ? h('span', { class: 'sub' }, sub) : null, h('span', { class: 'grow' }), extra);
 }
+// Asks before unsubscribing from a podcast (unless switched off with 'Do not ask again' or in the settings). Resolves to true = unsubscribe.
+// The dialog lies on top of other windows (e.g. the info window) without closing them; Esc closes everything (then nothing happens).
+function confirmUnsub(title) {
+  if (SET.confirmUnsub === false) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const dontAsk = h('input', { type: 'checkbox' });
+    let back;
+    const done = async (ok) => {
+      back.remove();
+      if (ok && dontAsk.checked) await saveSetting({ confirmUnsub: false });
+      resolve(ok);
+    };
+    back = h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target === back) done(false); } },
+      h('div', { class: 'sheet confirm', role: 'alertdialog' },
+        h('h2', null, t('unsub.title')),
+        h('div', { class: 'ro' }, t('unsub.text', { t: title })),
+        h('label', { class: 'set-check first' }, dontAsk, t('unsub.dontAsk')),
+        h('div', { class: 'btns end' }, h('button', { class: 'btn sec', onclick: () => done(false) }, t('info.cancel')), h('button', { class: 'btn', onclick: () => done(true) }, t('unsub.go')))));
+    overlay.append(back);
+    back.querySelector('.btn:not(.sec)').focus();
+  });
+}
+// Unsubscribes from a show after asking (see confirmUnsub), reloads the shows and reports it. Resolves to true if it was unsubscribed.
+async function unsubscribe(id, title) {
+  if (!(await confirmUnsub(title))) return false;
+  await api.shows.unsubscribe(id); await loadShows(); updateBadges(); toast(t('sm.unsubDone', { t: title }));
+  return true;
+}
 // Context menu of a show (right click in the overview): refresh feed, play/download latest episode, information, unsubscribe
 function showMenu(s, x, y) {
   popup(x, y, [
@@ -642,16 +673,22 @@ function showMenu(s, x, y) {
       api.dl.start(id); toast(t('sm.dlStarted')); } },
     '-',
     { label: t('sm.info'), icon: 'info', run: () => openShowInfo(s.id) },
-    { label: t('sm.unsub'), icon: 'trash', run: async () => { await api.shows.unsubscribe(s.id); await loadShows(); updateBadges(); toast(t('sm.unsubDone', { t: s.title })); if (state.route && state.route.name === 'shows') rerender(); } },
+    { label: t('sm.unsub'), icon: 'trash', run: async () => { if (await unsubscribe(s.id, s.title) && state.route && state.route.name === 'shows') rerender(); } },
   ]);
 }
-// Tile of a show: cover with counter of unplayed episodes and video badge, title, author; click opens it, right click the menu
+// Date and time of a moment in the UI language, e.g. { d: '26.11.2026', t: '14:05' }
+const fmtDayTime = (ms) => ({ d: new Intl.DateTimeFormat(LOC, { dateStyle: 'medium' }).format(new Date(ms)), t: new Intl.DateTimeFormat(LOC, { timeStyle: 'short' }).format(new Date(ms)) });
+// Text of the warning sign of a show whose last update failed (with the time of the last successful update)
+const failText = (s) => (s.last_refresh ? t('warn.failed', fmtDayTime(s.last_refresh)) : t('warn.failedNever'));
+// Tile of a show: cover with counter of unplayed episodes, video badge and - if the last update failed - a warning sign at the top left
+// (its tooltip names the last successful update); title, author; click opens it, right click the menu
 function showTile(s) {
   const tile = h('div', { class: 'tile', onclick: () => go({ name: 'show', id: s.id }), oncontextmenu: (ev) => { ev.preventDefault(); showMenu(s, ev.clientX, ev.clientY); } },
     cover(s.image_url, ''), h('div', { class: 't' }, s.title), h('div', { class: 'a' }, s.author || ' '));
   const c = tile.firstChild;
   if (s.unplayed > 0) c.append(h('span', { class: 'dot' }, s.unplayed > 99 ? '99+' : s.unplayed));
   if (s.is_video) c.append(h('span', { class: 'vid', html: icon('video', 12) }));
+  if (s.fail_count > 0) c.append(h('span', { class: 'warn', title: failText(s), html: icon('warn', 28) }));
   return tile;
 }
 // Notice shown when nothing is subscribed yet
@@ -799,7 +836,7 @@ const VIEWS = {
     const draw = () => { disposeView(); listHost.replaceChildren(episodeList({ kind: 'show', showId: s.id, q, fields }, { showName: false, empty: q ? noHits(q) : undefined })); };
     const subBtn = h('button', { class: 'btn' + (subscribed ? ' sec' : '') }, subscribed ? t('show.subscribed') : t('show.subscribe'));
     subBtn.onclick = async () => {
-      if (subscribed) await api.shows.unsubscribe(s.id);
+      if (subscribed) { if (await unsubscribe(s.id, s.title)) go({ name: 'show', id: s.id }, { replace: true }); return; }
       else {
         const r = await api.shows.subscribeId(s.id);
         if (r && r.duplicate) { toast(t('dupe.already', { t: r.title || s.title })); await loadShows(); updateBadges(); go({ name: 'show', id: r.showId }, { replace: true }); return; }
@@ -853,7 +890,7 @@ const VIEWS = {
     function resMenu(r, x, y) {
       popup(x, y, [
         r.showId
-          ? { label: t('disc.unsub'), icon: 'trash', run: async () => { await api.shows.unsubscribe(r.showId); r.showId = null; await loadShows(); updateBadges(); toast(t('sm.unsubDone', { t: r.title })); refreshTile(r); } }
+          ? { label: t('disc.unsub'), icon: 'trash', run: async () => { if (await unsubscribe(r.showId, r.title)) { r.showId = null; refreshTile(r); } } }
           : { label: t('disc.sub'), icon: 'plus', run: async () => {
             try { const res = await api.shows.subscribe(r.feedUrl); r.showId = res.showId; await loadShows(); updateBadges(); toast(res.duplicate ? t('dupe.added', { t: r.title }) : t('disc.added', { t: r.title })); refreshTile(r); }
             catch (e) { toast(t('disc.feedErr', { e: errText(e) })); } } },
@@ -1452,6 +1489,9 @@ const LANG_CODES = ['af', 'ar', 'bg', 'ca', 'cs', 'cy', 'da', 'de', 'el', 'en', 
 const fmtFull = (ms) => (ms ? new Intl.DateTimeFormat(LOC, { dateStyle: 'medium' }).format(new Date(ms)) : '–');
 // Info window: editable are name, publisher, description, copyright, categories (comma separated), language and auto-download;
 // feed URL, episode counts and dates are read-only. If something was changed manually, 'Reset to feed information' appears.
+// The update state shows the last successful update and - only if there were any - the failed attempts since then (with the last error).
+// For a permanently unreachable podcast a notice and the buttons 'Try again' and 'Search the directory for a new address' follow.
+// At the bottom left (next to Cancel/Save) every subscribed podcast has a button to unsubscribe (asks first, see confirmUnsub).
 async function openShowInfo(id) {
   const i = await api.shows.info(id); if (!i) return;
   closeOverlay();
@@ -1477,13 +1517,30 @@ async function openShowInfo(id) {
     ro(t('info.eps'), t('info.epsCount', { n: i.ep_count }) + ', ' + t('info.epsUnplayed', { n: i.unplayed })),
     fld(t('info.cats'), cats), fld(t('info.lang'), lang),
     h('div', { class: 'two' }, ro(t('info.updated'), fmtFull(i.latest)), ro(t('info.subscribed'), fmtFull(i.added_at))),
+    h('div', { class: 'two' }, ro(t('info.lastOk'), i.last_refresh ? t('info.lastOkVal', fmtDayTime(i.last_refresh)) : '–'),
+      i.fail_count > 0 ? ro(t('info.fails'), t('info.failsVal', { n: i.fail_count, e: i.last_error })) : null),
+    i.dead ? h('div', { class: 'deadbox' },
+      h('div', { class: 'ro' }, t('info.dead', { d: fmtFull(i.first_fail) })),
+      h('div', { class: 'btns' },
+        h('button', { class: 'btn sec sm', onclick: async (ev) => {
+          const b = ev.currentTarget; b.disabled = true; b.textContent = t('info.retrying');
+          try { await api.shows.refresh(i.id); toast(t('info.retryOk')); } catch (e) { toast(t('show.error', { e: errText(e) })); }
+          await loadShows(); if (sheet.isConnected) openShowInfo(i.id);
+        } }, ic('refresh', 14), t('info.retry')),
+        SET.discoverOn !== false ? h('button', { class: 'btn sec sm', onclick: () => { closeOverlay(); go({ name: 'discover', q: i.title }); } }, ic('search', 14), t('info.findNew')) : null)) : null,
     h('label', { class: 'set-check' }, auto, t('info.auto')),
     h('div', { class: 'btns end' },
-      i.edited ? h('button', { class: 'btn sec reset', onclick: async (ev) => {
+      // left: unsubscribe and (if there are manual changes) reset; right: cancel and save
+      h('div', { class: 'btns-left' },
+      i.subscribed ? h('button', { class: 'btn sec', onclick: async () => {
+        if (!(await unsubscribe(i.id, i.title))) return;
+        closeOverlay(); if (state.route && ['shows', 'show'].includes(state.route.name)) rerender();
+      } }, t('info.unsub')) : null,
+      i.edited ? h('button', { class: 'btn sec', onclick: async (ev) => {
         ev.target.disabled = true;
         try { await api.shows.resetInfo(i.id); closeOverlay(); await loadShows(); updateBadges(); toast(t('info.resetDone')); if (state.route && ['shows', 'show'].includes(state.route.name)) rerender(); }
         catch (e) { ev.target.disabled = false; toast(t('show.error', { e: errText(e) })); }
-      } }, t('info.reset')) : null,
+      } }, t('info.reset')) : null),
       h('button', { class: 'btn sec', onclick: closeOverlay }, t('info.cancel')), h('button', { class: 'btn', onclick: save }, t('info.save'))));
   overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
 }
@@ -1527,7 +1584,7 @@ const INTERVAL_KEYS = ['never', '1h', '6h', '12h', '1d', '1w'];
 // Periods of the 'Latest episodes' view (see LATEST_RANGES in main.js)
 const LATEST_KEYS = ['refresh', '24h', '48h', '7d', '14d', '1m', 'all'];
 // Current settings (initial values, overwritten with the stored ones at startup)
-let SET = { dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', systemLangs: [] };
+let SET = { dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, systemLangs: [] };
 const ACCENT_KEYS = ['purple', 'blue', 'teal', 'green', 'orange', 'red', 'pink'];
 // Button color: sets data-accent on the <html> element; the matching colors are in styles.css
 function applyAccent() { document.documentElement.dataset.accent = SET.accent || 'teal'; }
@@ -1546,7 +1603,7 @@ function applyLang() {
 async function saveSetting(patch) { SET = { ...SET, ...(await api.settings.set(patch)) }; }
 // Settings window with four tabs; changes take effect immediately:
 //   Interface: language, appearance (system/light/dark), button color
-//   Podcasts:  update interval, period of 'Latest episodes', update at startup, 'Discover' on/off, the podcasts hidden from 'Discover' (reset button, only while 'Discover' is on and there are any)
+//   Podcasts:  update interval, period of 'Latest episodes', update at startup, ask before unsubscribing, 'Discover' on/off, the podcasts hidden from 'Discover' (reset button, only while 'Discover' is on and there are any)
 //   Downloads: download folder and parallelism, delete downloads after playing
 //   Other:     skip distances, statistics
 // Open tab of the settings window ('ui' = interface, 'pod' = podcasts, 'dl' = downloads, 'misc' = other)
@@ -1589,6 +1646,7 @@ async function openSettings() {
         if (state.route && state.route.name === 'discover' && SET.discoverOn === false) go({ name: 'home' }, { replace: true });
         openSettings();
       } }), t('set.discover')),
+      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.confirmUnsub !== false ? { checked: '' } : {}), onchange: (ev) => saveSetting({ confirmUnsub: ev.target.checked }) }), t('set.confirmUnsub')),
       hiddenN && SET.discoverOn !== false ? row(t('set.hidden', { n: hiddenN }), h('button', { class: 'btn sec sm', onclick: async () => { await api.discover.unblockAll(); openSettings(); } }, t('flt.reset'))) : null),
     // Tab 'Downloads': download folder, parallel downloads, delete after playing
     panel('dl',

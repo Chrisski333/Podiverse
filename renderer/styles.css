@@ -95,8 +95,9 @@ h2.sec { font-size: 19px; margin: 26px 0 12px; display: flex; align-items: cente
 .tile .cover, .cover { width: 100%; aspect-ratio: 1; border-radius: var(--radius); object-fit: cover; box-shadow: 0 1px 4px rgba(0,0,0,.2); display: block; position: relative; overflow: hidden; }
 /* Placeholder while there is no cover (none in the feed, still loading or not loadable): a gradient of the chosen button color (--fill) */
 /* with the app logo in a paler shade of the same color. The logo (::before) lies under the image; the image is positioned so that it covers it. */
-.cover, .np-art { background: linear-gradient(135deg, color-mix(in srgb, var(--fill) 55%, #fff), var(--fill)); }
-.cover::before, .np-art::before { content: ""; position: absolute; inset: 22%; background: color-mix(in srgb, var(--fill) 25%, #fff); opacity: .75;
+/* The top left corner is clearly lighter so that the warning sign of a failed update (in the full button color, see .tile .warn) stands out there. */
+.cover, .np-art { background: linear-gradient(135deg, color-mix(in srgb, var(--fill) 28%, #fff) 0%, color-mix(in srgb, var(--fill) 62%, #fff) 40%, var(--fill) 100%); }
+.cover::before, .np-art::before { content: ""; position: absolute; inset: 22%; background: color-mix(in srgb, var(--fill) 18%, #fff); opacity: .8;
   -webkit-mask: var(--logo) center / contain no-repeat; mask: var(--logo) center / contain no-repeat; }
 .cover img, .np-art img { position: relative; width: 100%; height: 100%; object-fit: cover; display: block; }
 .tile:hover .cover { filter: brightness(.94); }
@@ -325,8 +326,17 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 .dirp { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg2); font-size: 13px; }
 .btn.sm { padding: 4px 10px; font-size: 13px; }
 
-/* The 'Reset' button in the info window is on the left, the others on the right */
-.btn.reset { margin-right: auto; }
+/* Info window: 'Unsubscribe' and 'Reset' are on the left, 'Cancel' and 'Save' on the right */
+.btns-left { display: flex; gap: 8px; margin-right: auto; }
+/* Info window: notice and buttons for a permanently unreachable podcast */
+.deadbox { margin: -4px 0 12px; padding: 10px 12px; border-radius: var(--radius); background: color-mix(in srgb, var(--fill) 10%, transparent); }
+.deadbox .btns { margin-top: 8px; }
+/* Confirmation before unsubscribing */
+.sheet.confirm { width: min(440px, 92vw); padding: 22px 24px; }
+.sheet.confirm h2 { margin: 0 0 8px; font-size: 19px; }
+.sheet.confirm .set-check.first { margin: 10px 0 0; }
+/* Warning sign at the top left of a show tile (last update failed); the white edge keeps it visible on any cover */
+.tile .warn { position: absolute; top: 5px; left: 5px; color: var(--fill); display: flex; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); cursor: help; }
 
 /* Selection dialog for OPML export/import: 'All' option, two scrollable lists (languages/categories) side by side with a counter below */
 .sheet.export { width: min(640px, 94vw); padding: 24px 26px; }

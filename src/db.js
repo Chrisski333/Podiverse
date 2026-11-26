@@ -35,7 +35,14 @@ CREATE TABLE IF NOT EXISTS shows(
   last_refresh INTEGER,
   -- ETag / Last-Modified of the feed for conditional requests (the server answers just 304 if nothing changed)
   etag TEXT,
-  last_modified TEXT
+  last_modified TEXT,
+  -- Update failures since the last successful update (last_refresh): number of failed attempts in a row, time of the first and the last
+  -- of them, the last error message and fail_perm = 1 if that error points to a feed that is gone for good (see isDead in main.js)
+  fail_count INTEGER NOT NULL DEFAULT 0,
+  first_fail INTEGER,
+  last_fail INTEGER,
+  last_error TEXT,
+  fail_perm INTEGER NOT NULL DEFAULT 0
 );
 -- Fast access to the subscribed shows
 CREATE INDEX IF NOT EXISTS idx_shows_sub ON shows(subscribed);
@@ -121,8 +128,13 @@ function open(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32000;');
   db.exec(SCHEMA);
-  // A database file created by an earlier 1.3.x version does not have the column dl_keep yet: add it
-  if (!db.prepare('PRAGMA table_info(episodes)').all().some((c) => c.name === 'dl_keep')) db.exec('ALTER TABLE episodes ADD COLUMN dl_keep INTEGER NOT NULL DEFAULT 0');
+  // Columns added by later versions are added to database files of earlier versions: dl_keep (1.4), the update failure columns (1.5.3)
+  const addCols = (table, cols) => {
+    const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+    for (const [name, def] of cols) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
+  };
+  addCols('episodes', [['dl_keep', 'INTEGER NOT NULL DEFAULT 0']]);
+  addCols('shows', [['fail_count', 'INTEGER NOT NULL DEFAULT 0'], ['first_fail', 'INTEGER'], ['last_fail', 'INTEGER'], ['last_error', 'TEXT'], ['fail_perm', 'INTEGER NOT NULL DEFAULT 0']]);
   return db;
 }
 
