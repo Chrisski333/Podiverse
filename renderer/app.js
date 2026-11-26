@@ -694,24 +694,69 @@ function showTile(s) {
 // Notice shown when nothing is subscribed yet
 const emptyLibrary = () => h('div', { class: 'empty' }, ic('shows', 44), h('h3', null, t('empty.lib')), t('empty.libSub'), SET.discoverOn === false ? null : h('div', { style: 'margin-top:16px' }, h('button', { class: 'btn', onclick: () => go({ name: 'discover' }) }, t('empty.discover'))));
 
+/* ---- 'Listen now' ---- */
+// Heading, explanation and 'Show all' target of the sections of 'Listen now' (keys as in home.js)
+const HOME_SECS = {
+  continue: { title: () => t('v.continue') },
+  queue: { title: () => t('nav.queue'), all: 'queue' },
+  series: { title: () => t('home.series'), sub: () => t('home.seriesSub') },
+  favorites: { title: () => t('home.favs'), sub: () => t('home.favsSub') },
+  category: { title: (s) => t('home.cat', { c: s.cat }) },
+  // (the language name as the UI language writes it inside a sentence: 'allemand', 'German' - langName() would capitalise it)
+  language: { title: (s) => t('home.lang', { l: (() => { try { return new Intl.DisplayNames([LOC], { type: 'language' }).of(s.lang) || s.lang; } catch { return s.lang; } })() }), sub: () => t('home.langSub') },
+  short: { title: () => t('home.short'), sub: () => t('home.shortSub') },
+  long: { title: () => t('home.long'), sub: () => t('home.longSub') },
+  offline: { title: () => t('home.offline'), all: 'downloads' },
+  forgotten: { title: () => t('home.forgotten'), sub: () => t('home.forgottenSub') },
+  newSubs: { title: () => t('home.newSubs'), all: 'latest' },
+};
+// Card of an episode: cover (click plays, a started episode shows its progress), title (click opens the details), podcast and length;
+// right click opens the episode menu
+function homeCard(e) {
+  const started = e.position > 5 && e.duration && !e.played;
+  const len = e.duration ? (started ? t('ep.left', { t: fmtMin(Math.max(0, e.duration - e.position)) }) : fmtMin(e.duration)) : '';
+  return h('div', { class: 'card', 'data-ep': e.id, oncontextmenu: (ev) => { ev.preventDefault(); epMenu(e, ev.clientX, ev.clientY); } },
+    h('div', { class: 'cwrap', title: t('ep.play'), onclick: () => playEpisode(e.id) }, cover(e.image_url || e.show_image), h('div', { class: 'pl', html: icon('play', 34) }),
+      started ? h('div', { class: 'bar' }, h('i', { style: `width:${Math.min(100, (e.position / e.duration) * 100)}%` })) : null),
+    h('div', { class: 't', title: e.title, onclick: () => openEpisode(e.id) }, e.title),
+    h('div', { class: 'a' }, [e.show_title, len].filter(Boolean).join(' · ')));
+}
+// A section: heading (with explanation and 'Show all' if there is one), arrow buttons and the scrolling row of cards.
+// The arrows scroll by the visible width; they are disabled at the start/end of the row and hidden if everything fits.
+function homeRow(sec) {
+  const def = HOME_SECS[sec.key] || { title: () => sec.key };
+  const row = h('div', { class: 'hscroll' }, sec.items.map(homeCard));
+  const prev = h('button', { class: 'icon-btn', title: t('home.prev'), html: icon('chevron', 16), onclick: () => row.scrollBy({ left: -row.clientWidth * 0.9, behavior: 'smooth' }) });
+  const next = h('button', { class: 'icon-btn flip', title: t('home.next'), html: icon('chevron', 16), onclick: () => row.scrollBy({ left: row.clientWidth * 0.9, behavior: 'smooth' }) });
+  const arrows = h('div', { class: 'arrows' }, prev, next);
+  const paint = () => {
+    const max = row.scrollWidth - row.clientWidth;
+    arrows.classList.toggle('hidden', max <= 2);
+    prev.disabled = row.scrollLeft <= 2; next.disabled = row.scrollLeft >= max - 2;
+  };
+  row.addEventListener('scroll', paint, { passive: true });
+  new ResizeObserver(paint).observe(row);
+  return h('section', { class: 'home-sec' },
+    h('div', { class: 'home-h' },
+      h('div', null, h('h2', { class: 'sec' }, def.title(sec)), def.sub ? h('div', { class: 'home-sub' }, def.sub(sec)) : null),
+      h('span', { class: 'grow' }),
+      def.all ? h('button', { class: 'link-btn', onclick: () => go({ name: def.all }) }, t('home.all')) : null, arrows),
+    row);
+}
+
 // home = 'Listen now' · shows = show overview · latest/saved/downloads/queue = episode lists · show = show page · discover = search/charts
 const VIEWS = {
   // Start page: 'Continue listening' (started episodes) and new unplayed episodes
   // With a search text both parts only show the matching episodes.
+  // The sections come from the main process (see home.js), each as a horizontally scrolling row of episode cards.
   async home(route) {
     const { q, fields } = searchOf(route);
     const page = h('div', { class: 'page' }, pageHead(t('nav.home'), searchSub(q)));
     main.append(page);
     if (!state.shows.length) { page.append(emptyLibrary()); return; }
-    const cont = await api.eps.range({ kind: 'continue', q, fields }, 0, 12);
-    if (cont.length) {
-      page.append(h('h2', { class: 'sec' }, t('v.continue')));
-      page.append(h('div', { class: 'hscroll' }, cont.map((e) => h('div', { class: 'card', onclick: () => playEpisode(e.id) },
-        cover(e.image_url || e.show_image), h('div', { class: 'tile' }, h('div', { class: 't' }, e.title), h('div', { class: 'a' }, e.show_title)),
-        h('div', { class: 'bar' }, h('i', { style: `width:${Math.min(100, (e.position / (e.duration || 1)) * 100)}%` }))))));
-    }
-    page.append(h('h2', { class: 'sec' }, t('v.new')));
-    page.append(episodeList({ kind: 'unplayed', q, fields }, { empty: q ? noHits(q) : h('div', { class: 'empty' }, t('v.uptodate')) }));
+    const sections = await api.home.sections({ q, fields });
+    if (!sections.length) { page.append(q ? noHits(q) : h('div', { class: 'empty' }, t('v.uptodate'))); return; }
+    for (const sec of sections) page.append(homeRow(sec));
   },
 
   // Show overview with filter bar. draw() draws the grid according to the current filter, bar() builds the filter bar, changed() = save + update both.

@@ -19,6 +19,7 @@ const { pipeline } = require('stream/promises');
 const { Worker } = require('worker_threads');
 // Own database module (schema, queries for episode lists)
 const DB = require('./db');
+const Home = require('./home');
 
 // Register the custom URL schemes (must happen before the 'ready' event):
 //   podiverse-media://  serves downloaded episodes (with Range support so that seeking works)
@@ -1134,6 +1135,8 @@ function registerIpc() {
   handle('discover:unblockAll', () => { run('DELETE FROM discover_blocked'); });
 
   // Episode lists: count and (paginated) sections for the UI's virtual list; 'sc' describes the view (see scope() in db.js)
+  // Sections of the 'Listen now' view (see home.js); opts = { q, fields } (search of the view)
+  handle('home:sections', (opts) => Home.build(db, opts || {}));
   handle('eps:count', (sc) => DB.count(db, withSince(sc)));
   handle('eps:range', (sc, off, lim) => DB.range(db, withSince(sc), off, lim));
   // One episode with details of its show

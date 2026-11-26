@@ -107,10 +107,28 @@ h2.sec { font-size: 19px; margin: 26px 0 12px; display: flex; align-items: cente
 .tile .dot { position: absolute; top: 6px; right: 6px; min-width: 20px; height: 20px; border-radius: 10px; padding: 0 6px; background: var(--fill); color: #fff; font-size: 12px; font-weight: 700; display: grid; place-items: center; }
 .tile .vid { position: absolute; left: 6px; bottom: 6px; background: rgba(0,0,0,.6); color: #fff; border-radius: 4px; padding: 1px 4px; display: flex; }
 /* 'Continue listening': horizontally scrolling cards with a progress bar */
-.hscroll { display: flex; gap: 16px; overflow-x: auto; padding-bottom: 10px; }
-.hscroll .card { flex: none; width: 190px; cursor: pointer; }
-.hscroll .card .bar { height: 3px; background: var(--line); border-radius: 2px; margin-top: 6px; overflow: hidden; }
-.hscroll .card .bar i { display: block; height: 100%; background: var(--accent); }
+/* 'Listen now': one section per row - heading with explanation, 'Show all' and arrow buttons on the right, then a horizontally
+   scrolling row of episode cards (its scroll bar is hidden, the arrows scroll; touchpads scroll sideways directly) */
+.home-sec { margin-bottom: 8px; }
+.home-h { display: flex; align-items: flex-end; gap: 10px; margin: 22px 0 10px; }
+.home-h h2.sec { margin: 0; }
+.home-sub { color: var(--fg2); font-size: 12.5px; margin-top: 2px; }
+.home-h .arrows { display: flex; gap: 2px; }
+.home-h .arrows .icon-btn { width: 28px; height: 28px; border-radius: 14px; color: var(--fg2); }
+.home-h .arrows .icon-btn[disabled] { opacity: .3; }
+.icon-btn.flip svg { transform: scaleX(-1); }
+.hscroll { display: flex; gap: 16px; overflow-x: auto; padding-bottom: 6px; scroll-snap-type: x proximity; scrollbar-width: none; }
+.hscroll::-webkit-scrollbar { display: none; }
+.hscroll .card { flex: none; width: 176px; scroll-snap-align: start; }
+.hscroll .card .cwrap { position: relative; cursor: pointer; border-radius: var(--radius); overflow: hidden; }
+.hscroll .card .pl { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.28); color: #fff; opacity: 0; transition: opacity .12s; }
+.hscroll .card .cwrap:hover .pl { opacity: 1; }
+/* Progress of a started episode: thin bar at the bottom edge of the cover */
+.hscroll .card .bar { position: absolute; left: 8px; right: 8px; bottom: 8px; height: 4px; background: rgba(255,255,255,.45); border-radius: 2px; overflow: hidden; }
+.hscroll .card .bar i { display: block; height: 100%; background: #fff; }
+.hscroll .card .t { font-weight: 600; font-size: 13.5px; margin-top: 8px; line-height: 1.3; cursor: pointer; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.hscroll .card .t:hover { text-decoration: underline; }
+.hscroll .card .a { color: var(--fg2); font-size: 12.5px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 22px 18px; }
 
 /* Episode row: cover with play overlay (.pl), meta line (.m), title (.tt), snippet (.sn), play button (.pill), progress (.prog), actions (.act) */

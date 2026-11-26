@@ -67,7 +67,11 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   settings (since the last update, 24 h, 48 h, 7 days (default), 14 days, last month, unlimited); "since the last update" means published after the
   full update before the most recent one, i.e. the episodes the most recent update brought
 - **Covers**: without a cover image a placeholder appears - a gradient of the chosen button color with the app logo in a paler shade of that color
-- **Listen now**: "Continue listening" + new episodes
+- **Listen now**: personal sections, each a scrolling row of episode cards (every episode appears only once; empty sections are hidden;
+  logic in `src/home.js`): continue listening, up next, next episode of podcasts heard in order, new from your favorites (most listened in the
+  last 30 days), not heard in a while, "because you like <category>" (other podcasts of your most listened categories), "new in <language>"
+  (only with subscriptions in several languages, for languages with at least 5 podcasts, ranked by your listening habits), available offline,
+  for a short break (< 20 min), for the long haul (> 1 hour); without a listening history "new in your subscriptions"
 - **Player**: configurable skip buttons (5-120 s), speed 0.25-2x (capsule button of fixed size, as high as the other player buttons), sleep timer (including "end of episode"), volume, media keys,
   playback position stored per episode; video podcasts are shown large, small (floating) or full screen
 - **Downloads** for offline listening (own folder, 1-5 parallel downloads), optionally automatic for new episodes of a show.
@@ -113,6 +117,7 @@ Inside `Downloads/` (or the chosen download folder) the episodes are stored as `
 ```
 src/main.js        main process: window, IPC, feeds, downloads, statistics, OPML, protocols
 src/db.js          SQLite schema and queries (node:sqlite)
+src/home.js        sections of the 'Listen now' view
 src/feedworker.js  RSS/OPML parser in a worker thread
 src/preload.js     narrow, secured API for the UI
 renderer/          UI (index.html, styles.css, app.js, i18n-a.js/i18n-b.js = translations)
