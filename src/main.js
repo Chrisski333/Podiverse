@@ -1226,9 +1226,9 @@ app.whenReady().then(async () => {
       }, Number(process.env.PODIVERSE_SHOT_DELAY) || 3000);
     }
   });
-  // After startup update all podcasts (if enabled) - only once the start view has been built (5 seconds), so that the update does not
-  // compete with it; afterwards a timer checks every minute whether the interval has elapsed
-  setTimeout(() => { if (settings.onStart) refreshAll(false, { startup: true }); }, 5000);
+  // After startup update all podcasts (if enabled) - after 2 seconds, once the start view has been built; afterwards a timer checks every
+  // minute whether the interval has elapsed
+  setTimeout(() => { if (settings.onStart) refreshAll(false, { startup: true }); }, 2000);
   setInterval(autoRefreshTick, 60e3);
 });
 

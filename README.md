@@ -106,7 +106,7 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   process, with its own database connection): downloading, reading and writing feeds never block the program.
 - Feeds are parsed in a **worker thread** (main process) or in the update process, with 6 parallel requests and `If-None-Match`/`If-Modified-Since`; writes happen in one transaction.
   A feed whose text has not changed since the last update (fingerprint `feed_hash`) is neither parsed nor written again - most servers
-  do not answer conditional requests, so without this every update rewrote every feed. The update at startup begins 5 seconds after start.
+  do not answer conditional requests, so without this every update rewrote every feed. The update at startup begins 2 seconds after start.
 - Covers are resized once to 480 px and cached on disk (`podiverse-art://`), with lazy loading. The main process only downloads them;
   decoding and resizing happen in a Web Worker of the UI (`renderer/artworker.js`), so many new covers never block the program.
   Covers that cannot be loaded are not requested again for an hour.
