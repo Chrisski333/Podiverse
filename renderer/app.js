@@ -76,7 +76,16 @@ const ic = (n, sz) => h('span', { html: icon(n, sz), style: 'display:inline-flex
 // Replaces the content of an element (selector or element) with an icon
 const setIcon = (sel, n, sz = 20) => { const e = typeof sel === 'string' ? $(sel) : sel; e.innerHTML = icon(n, sz); };
 
-// Address of a cover via the custom protocol podiverse-art:// (the main process loads, resizes and caches the image)
+// Resizing of covers for the cover cache: the main process sends the downloaded image (art:resize), a background thread of the UI
+// (artworker.js) scales it, the result goes back with art:done. Like this neither the main process nor this page has to wait for it.
+let artWorker = null;
+api.on('art:resize', ({ id, data }) => {
+  try {
+    if (!artWorker) { artWorker = new Worker('artworker.js'); artWorker.onmessage = ({ data: r }) => api.artDone(r.id, r.data); }
+    artWorker.postMessage({ id, data }, [data.buffer]);
+  } catch { api.artDone(id, null); }
+});
+// Address of a cover via the custom protocol podiverse-art:// (the main process loads and caches the image, see above for the resizing)
 const art = (url) => (url ? `podiverse-art://a/?u=${encodeURIComponent(url)}` : '');
 // Cover tile; the image is only loaded once it becomes visible (lazy loading). Without an image - or if it cannot be loaded - the
 // placeholder of styles.css shows: a gradient of the button color with the app logo (see .cover / .np-art).

@@ -493,25 +493,44 @@ async function refreshAll(force = false, { startup = false } = {}) {
 const artLimit = limiter(4);
 // Downloads already in progress (file -> promise) so that the same image is not loaded several times in parallel
 const artInflight = new Map();
+// Covers that could not be loaded (url -> time): they are not requested again for an hour, so that broken addresses do not cost
+// a download attempt every time a view shows them
+const artFailed = new Map();
+const ART_RETRY_MS = 3600e3;
 // Makes sure the cover 'url' exists as file 'file' in the cache (download, resize, store atomically via .tmp + rename).
+// The main process only downloads and stores. Decoding and resizing a cover (often 1400-3000 pixels) takes 50-150 ms; done here it
+// blocked the whole program while a view loaded many new covers at once. So the UI resizes it in a background thread (see resizeArt);
+// if that does not answer, the original image is stored.
 function ensureArt(url, file) {
   if (artInflight.has(file)) return artInflight.get(file);
+  const failedAt = artFailed.get(url);
+  if (failedAt && Date.now() - failedAt < ART_RETRY_MS) return Promise.reject(new Error('recently failed'));
   const p = artLimit(async () => {
-    const res = await fetchWithTimeout(url, { headers: { 'User-Agent': UA } }, 20000);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    let buf = Buffer.from(await res.arrayBuffer());
     try {
-      const img = nativeImage.createFromBuffer(buf);
-      if (!img.isEmpty()) {
-        const { width } = img.getSize();
-        buf = (width > 480 ? img.resize({ width: 480, quality: 'good' }) : img).toJPEG(82);
-      }
-    } catch { /* the image cannot be decoded or resized: store the original data */ }
-    await fs.promises.writeFile(file + '.tmp', buf);
-    await fs.promises.rename(file + '.tmp', file);
+      const res = await fetchWithTimeout(url, { headers: { 'User-Agent': UA } }, 20000);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const orig = Buffer.from(await res.arrayBuffer());
+      const buf = (await resizeArt(orig)) || orig;
+      await fs.promises.writeFile(file + '.tmp', buf);
+      await fs.promises.rename(file + '.tmp', file);
+      artFailed.delete(url);
+    } catch (e) { artFailed.set(url, Date.now()); if (artFailed.size > 2000) artFailed.clear(); throw e; }
   }).finally(() => artInflight.delete(file));
   artInflight.set(file, p);
   return p;
+}
+// Asks the UI to resize an image (art:resize -> Web Worker renderer/artworker.js -> art:done). Resolves to the JPEG (at most 480 pixels
+// wide), or to null if the image is small enough already, cannot be decoded or no answer arrives within 15 seconds.
+let artJob = 0;
+const artJobs = new Map();
+function resizeArt(buf) {
+  if (!win || win.isDestroyed()) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const id = ++artJob;
+    const timer = setTimeout(() => { artJobs.delete(id); resolve(null); }, 15000);
+    artJobs.set(id, (out) => { clearTimeout(timer); artJobs.delete(id); resolve(out); });
+    win.webContents.send('art:resize', { id, data: new Uint8Array(buf) });
+  });
 }
 
 // Download management: queue with adjustable parallelism, progress, cancel, delete
@@ -977,6 +996,26 @@ function withSince(sc) {
   return { ...sc, since: ms === -1 ? settings.prevRefresh : ms ? Date.now() - ms : 0 };
 }
 
+// Worker thread for the sections of 'Listen now' (src/homeworker.js), started on first use; jobs are matched by id.
+// If the worker fails, its open jobs are rejected (the caller then builds the sections itself) and a new one is started next time.
+let homeWorker = null, homeJob = 0;
+const homeJobs = new Map();
+function homeSections(opts) {
+  return new Promise((resolve, reject) => {
+    if (!homeWorker) {
+      homeWorker = new Worker(path.join(__dirname, 'homeworker.js'));
+      homeWorker.on('message', ({ id, result, error }) => {
+        const j = homeJobs.get(id); homeJobs.delete(id);
+        if (j) { if (error) j.reject(new Error(error)); else j.resolve(result); }
+      });
+      homeWorker.on('error', (e) => { for (const j of homeJobs.values()) j.reject(e); homeJobs.clear(); homeWorker = null; });
+    }
+    const id = ++homeJob;
+    homeJobs.set(id, { resolve, reject });
+    homeWorker.postMessage({ id, file: path.join(app.getPath('userData'), 'podiverse.db'), opts });
+  });
+}
+
 // Registers all IPC handlers (once at startup)
 function registerIpc() {
   // Subscribed shows for the overview - including the number of new unplayed episodes (since 14 days before subscribing) and the date of the newest episode
@@ -1135,8 +1174,11 @@ function registerIpc() {
   handle('discover:unblockAll', () => { run('DELETE FROM discover_blocked'); });
 
   // Episode lists: count and (paginated) sections for the UI's virtual list; 'sc' describes the view (see scope() in db.js)
-  // Sections of the 'Listen now' view (see home.js); opts = { q, fields } (search of the view)
-  handle('home:sections', (opts) => Home.build(db, opts || {}));
+  // Sections of the 'Listen now' view (see home.js); opts = { q, fields } (search of the view). Built in a worker thread (see
+  // homeSections); only if that fails, here.
+  handle('home:sections', async (opts) => {
+    try { return await homeSections(opts || {}); } catch (e) { console.warn('Listen now: worker failed, building in the main process:', e.message); return Home.build(db, opts || {}); }
+  });
   handle('eps:count', (sc) => DB.count(db, withSince(sc)));
   handle('eps:range', (sc, off, lim) => DB.range(db, withSince(sc), off, lim));
   // One episode with details of its show
@@ -1259,6 +1301,11 @@ function registerIpc() {
     if (r.canceled || !r.filePath) return 'cancelled';
     await fs.promises.writeFile(r.filePath, text, 'utf8');
     return 'saved';
+  });
+  // Result of a cover resized by the UI (see resizeArt): the JPEG data or null
+  ipcMain.handle('art:done', (_e, id, data) => {
+    const done = artJobs.get(id);
+    if (done) done(data && data.byteLength ? Buffer.from(data) : null);
   });
   // Texts and switches of the macOS menu (see buildMacMenu); only strings are taken over
   // (the texts are kept on every system: the Dock menu and the taskbar buttons use them too)

@@ -103,7 +103,11 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
 - Lists and the show grid are **virtualised**: only visible rows exist in the DOM.
 - Episodes are loaded **page by page** from SQLite (indexes, `LIMIT/OFFSET`), never completely.
 - Feeds are parsed in a **worker thread**, with 6 parallel requests and `If-None-Match`/`If-Modified-Since`; writes happen in one transaction.
-- Covers are resized once to 480 px and cached on disk (`podiverse-art://`), with lazy loading.
+- Covers are resized once to 480 px and cached on disk (`podiverse-art://`), with lazy loading. The main process only downloads them;
+  decoding and resizing happen in a Web Worker of the UI (`renderer/artworker.js`), so many new covers never block the program.
+  Covers that cannot be loaded are not requested again for an hour.
+- The sections of "Listen now" are computed in a worker thread with its own read-only database connection (`src/homeworker.js`);
+  with 300,000 episodes they take about 40 ms.
 - Local downloads are streamed with range support (seeking without loading).
 
 ## Data
@@ -117,10 +121,10 @@ Inside `Downloads/` (or the chosen download folder) the episodes are stored as `
 ```
 src/main.js        main process: window, IPC, feeds, downloads, statistics, OPML, protocols
 src/db.js          SQLite schema and queries (node:sqlite)
-src/home.js        sections of the 'Listen now' view
+src/home.js        sections of the 'Listen now' view (run in src/homeworker.js)
 src/feedworker.js  RSS/OPML parser in a worker thread
 src/preload.js     narrow, secured API for the UI
-renderer/          UI (index.html, styles.css, app.js, i18n-a.js/i18n-b.js = translations)
+renderer/          UI (index.html, styles.css, app.js, i18n-a.js/i18n-b.js = translations, artworker.js = cover resizing)
 tools/make-icon.js generates the icon
 ```
 

@@ -65,10 +65,12 @@ function build(db, { q, fields } = {}) {
   const subIds = new Set(subs.map((s) => s.id));
   for (const m of [aff, recent]) for (const id of m.keys()) if (!subIds.has(id)) m.delete(id);
 
+  // Time of the last listening per subscribed podcast - one query over the index idx_ep_heard (instead of one per episode)
+  const heard = new Map(db.prepare(`SELECT e.show_id, MAX(e.last_played) AS lp FROM episodes e JOIN shows s ON s.id = e.show_id
+    WHERE s.subscribed = 1 AND e.last_played IS NOT NULL GROUP BY e.show_id`).all().map((r) => [r.show_id, r.lp]));
   // Next episode in podcasts heard in order: the episode heard last per podcast (last 60 days); if it was finished, the following one
-  const last = db.prepare(`SELECT e.show_id, e.id, e.played, e.season, e.episode_no, e.pub_date, e.last_played FROM episodes e JOIN shows s ON s.id = e.show_id
-    WHERE s.subscribed = 1 AND e.last_played >= ? AND e.last_played = (SELECT MAX(x.last_played) FROM episodes x WHERE x.show_id = e.show_id)
-    ORDER BY e.last_played DESC LIMIT 30`).all(now - 60 * D);
+  const lastOf = db.prepare('SELECT show_id, id, played, season, episode_no, pub_date FROM episodes WHERE show_id = ? AND last_played = ? LIMIT 1');
+  const last = [...heard].filter(([, lp]) => lp >= now - 60 * D).sort((a, b) => b[1] - a[1]).slice(0, 30).map(([id, lp]) => lastOf.get(id, lp)).filter(Boolean);
   const series = [], seriesShows = new Set();
   for (const l of last) {
     if (!l.played) continue; // still in progress: it is in 'continue'
@@ -88,8 +90,9 @@ function build(db, { q, fields } = {}) {
     ORDER BY e.pub_date DESC LIMIT 200`, now - 30 * D, ...favs), PER_SHOW));
 
   // Podcasts listened to before, but not in the last 30 days, that have new episodes (the newest one each)
-  add('forgotten', take(all(`${EP} WHERE ${FRESH} AND e.pub_date >= ?
-    AND (SELECT MAX(x.last_played) FROM episodes x WHERE x.show_id = e.show_id) < ?${sw} ORDER BY e.pub_date DESC LIMIT 200`, now - 30 * D, now - 30 * D), 1));
+  const longAgo = [...heard].filter(([, lp]) => lp < now - 30 * D).map(([id]) => id);
+  if (longAgo.length) add('forgotten', take(all(`${EP} WHERE ${FRESH} AND e.pub_date >= ? AND e.show_id IN (${longAgo.map(() => '?').join(',')})${sw}
+    ORDER BY e.pub_date DESC LIMIT 200`, now - 30 * D, ...longAgo), 1));
 
   // Most listened categories (at least 30 minutes): new episodes of the last 30 days in each of the top 3
   const catAff = new Map();
