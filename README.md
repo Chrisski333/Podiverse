@@ -51,7 +51,9 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   information, or "do not suggest again" (the list of hidden podcasts can be reset in the settings). The whole view can be switched off in the settings
 - **Malformed feeds**: simple XML defects are corrected automatically so that such podcasts can still be subscribed - unescaped HTML or `<`
   in titles/descriptions (would otherwise hide episodes), stray `<?` (e.g. `<?php`), an XML declaration without `?>`, junk before or after the
-  document, unclosed CDATA sections, unquoted attributes, stray `<!`; if the parser silently loses episodes the repaired version is used.
+  document, unclosed CDATA sections, attributes with missing or unbalanced quotes, stray `<`/`<!`, stray or missing closing tags (the tags
+  are balanced), cut-off feeds (closed after the last complete episode); if the parser silently loses episodes the repaired version is used.
+  The same repair applies to subscribing, updating, previews and the OPML import (whose list of failed podcasts names the reason).
   Named HTML entities such as `&uuml;` are decoded, and the character encoding is detected (BOM, UTF-16, Content-Type header,
   XML declaration; Latin-1 / Windows-1252 feeds are no longer read as UTF-8) (see "Repair of malformed feeds" in `src/feedworker.js`)
 - **Unreachable feeds**: every update is recorded. If the last update failed, a warning sign (button color) appears at the top left of the
@@ -81,6 +83,8 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   Feeds that fail during the analysis get a second attempt; the ones that still fail are listed by name in a collapsible list.
   A "check again" link next to that list tries them once more (a single attempt per click) (e.g. after the connection or the server is back) and updates the lists and numbers.
   While the import is running in the background, a hint with the progress is shown in the sidebar
+- **macOS menu bar**: own menu in the language of the UI (Podiverse, File, Edit, View, Playback, Window) with shortcuts:
+  Cmd+, settings, Cmd+N add feed, Cmd+R refresh all, Cmd+1...7 views, Cmd+F search, Cmd+Left/Right skip
 - **Settings** (gear at the top right), in four tabs: Interface (language, appearance system/light/dark, button color), Podcasts (update interval, period of "Latest episodes", update at startup, ask before unsubscribing,
   Discover on/off, reset of hidden podcasts), Downloads (folder, parallel downloads, delete after playing), Other (skip distances, statistics)
 
@@ -114,4 +118,4 @@ tools/make-icon.js generates the icon
 All code comments are written in English and are kept up to date and extended with every change.
 All corners use the same radius (`--radius` in styles.css); only round elements and entries inside menus deviate.
 For testing, the environment variable `PODIVERSE_DATA=<folder>` keeps all data in a separate folder, and
-`PODIVERSE_SHOT=<file.png>` saves a screenshot after startup and quits.
+`PODIVERSE_SHOT=<file.png>` saves a screenshot after startup and quits, and `PODIVERSE_MAC_MENU=1` builds the macOS menu on other systems.

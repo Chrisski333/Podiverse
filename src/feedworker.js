@@ -67,8 +67,10 @@ function parseDuration(v) {
 //                       (BOM, PHP warnings) and after the closing </rss> / </opml>, completes an XML declaration without '?>', closes
 //                       unclosed CDATA sections and turns every '<?' that is not a complete processing instruction in front of the root
 //                       element (<?xml ...?>, <?xml-stylesheet ...?>) into text, as well as '<!' that starts neither a comment, CDATA nor DOCTYPE;
-//                       the XML declaration is replaced by a clean one (the text has already been decoded, see decodeFeed in main.js), and
-//                       attribute values without quotes (url=https://...) get quotes.
+//                       the XML declaration is replaced by a clean one (the text has already been decoded, see decodeFeed in main.js),
+//                       attributes with missing or unbalanced quotes are rebuilt (see fixAttrs), and a cut-off feed is closed after its
+//                       last complete episode. '<' that cannot start a tag becomes text. Finally balanceTags() drops stray closing tags
+//                       and closes elements that were left open.
 //   parse() also uses the repair when the parser does not fail but loses episodes on the way (fewer items/enclosures than the feed has) -
 //   some defects do not raise an error, e.g. unquoted attributes or '<!' inside an element.
 // Text elements whose content is protected by wrapTextElements: the local names below, with or without a namespace prefix
@@ -90,6 +92,19 @@ function wrapTextElements(xml) {
     return `<${tag}${attrs || ''}>${asCdata(inner.replace(CDATA_RE, (_, c) => c).replace(/<!\[CDATA\[/g, ''))}</${tag}>`;
   });
 }
+// Rebuilds the attribute text of a start tag. A value counts as properly quoted only if the closing quote is followed by a space, '/'
+// or the end; otherwise (missing closing quote) the value ends at the next space.
+const ATTR_RE = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"<>]*)"(?=[\s/]|$)|'([^'<>]*)'(?=[\s/]|$)|["']?([^\s"'<>]*)["']?)/g;
+function fixAttrs(attrs) {
+  let out = '', m;
+  ATTR_RE.lastIndex = 0;
+  while ((m = ATTR_RE.exec(attrs))) {
+    const v = m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4];
+    out += ` ${m[1]}="${v.replace(/"/g, '&quot;')}"`;
+    if (!m[0].length) ATTR_RE.lastIndex++;
+  }
+  return out;
+}
 // Characters that are not allowed in XML 1.0 (control characters except tab, line feed and carriage return)
 const BAD_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g;
 // A complete processing instruction (<?name ...?>) at the start of a text part, without '<' inside
@@ -101,11 +116,10 @@ function repairXml(xml) {
   const lower = s.toLowerCase();
   const end = Math.max(lower.lastIndexOf('</rss>') + 6, lower.lastIndexOf('</opml>') + 7);
   if (end > 6) s = s.slice(0, end);
+  // Cut off feed (the download broke off, the end is missing): keep everything up to the last complete episode and close the document
+  else if (lower.includes('<rss')) { const li = lower.lastIndexOf('</item>'); s = (li >= 0 ? s.slice(0, li + 7) : s) + '</channel></rss>'; }
   // The XML declaration is replaced by a clean one - also if it lacks the '?' or has unbalanced quotes (<?xml version="1.0' ...>)
   s = s.replace(/^<\?xml\b[^>]*>/i, '<?xml version="1.0"?>');
-  // Attribute values without quotes inside start tags (<enclosure url=https://x/a.mp3 type=audio/mpeg/>)
-  s = s.replace(/<([A-Za-z_][\w:.-]*)(\s[^<>]*?)(\/?)>/g, (m, name, attrs, slash) =>
-    `<${name}${attrs.replace(/(\s[\w:.-]+\s*=\s*)([^\s"'=<>`]+)/g, (a, k, v) => `${k}"${v.replace(/"/g, '&quot;')}"`)}${slash}>`);
   // Unclosed CDATA section: close it before the next closing tag
   let out = '', pos = 0;
   for (;;) {
@@ -129,7 +143,12 @@ function repairXml(xml) {
     return part.replace(/<([?!])/g, (m, c, at) => {
       if (c === '!') return /^<!DOCTYPE/i.test(part.slice(at, at + 9)) ? m : '&lt;!';
       return base + at < root && PI_RE.test(part.slice(at)) ? m : '&lt;?';
-    });
+    // '<' that cannot start a tag ('a < b', "<'link>", '</ ') becomes text as well
+    }).replace(/<(?![A-Za-z_\/!?]|&lt;)|<\/(?![A-Za-z_])/g, (m) => '&lt;' + m.slice(1))
+    // Then the attributes of start tags are rebuilt: values without quotes (url=https://x/a.mp3), with a missing closing quote
+    // (url="https://x/a.mp3 length="1") or with mixed quotes all become name="value"; anything that is no attribute is dropped
+    // (also junk right after the name such as <itunes:summary'> - a quote there would make the parser run past the end of the tag)
+      .replace(/<([A-Za-z_][\w:.-]*)([^<>]*?)(\/?)>/g, (m, name, attrs, slash) => `<${name}${fixAttrs(attrs)}${slash}>`);
   }).join('');
 }
 // Parses XML; if that fails, the repaired document is parsed. If the repair does not help either, the error that remains after the repair
@@ -138,7 +157,28 @@ function parseLenient(xml, repairText) {
   try { return parser.parse(repairText ? wrapTextElements(xml) : xml); }
   catch { return parseRepaired(xml, repairText); }
 }
-const parseRepaired = (xml, repairText) => { const fixed = repairXml(xml); return parser.parse(repairText ? wrapTextElements(fixed) : fixed); };
+const parseRepaired = (xml, repairText) => { const fixed = repairXml(xml); return parser.parse(balanceTags(repairText ? wrapTextElements(fixed) : fixed)); };
+// Balances the tags (last step of the repair): a closing tag without a matching open element is dropped, elements that are still open
+// when an outer element closes are closed right before it, and elements still open at the end are closed there. Without this a single
+// stray closing tag (e.g. a lost </description>) makes the parser lose all following episodes. CDATA, comments, processing
+// instructions and DOCTYPE are left alone; self-closing tags do not count.
+const TAG_RE = /<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE[^>]*>|<(\/?)([A-Za-z_][\w:.-]*)(?:\s[^<>]*?)?(\/?)>/g;
+function balanceTags(s) {
+  const out = [], stack = [];
+  let last = 0, m;
+  TAG_RE.lastIndex = 0;
+  while ((m = TAG_RE.exec(s))) {
+    const [whole, close, name, self] = m;
+    if (!name || self) continue;
+    if (!close) { stack.push(name); continue; }
+    const at = stack.lastIndexOf(name);
+    if (at < 0) { out.push(s.slice(last, m.index)); last = m.index + whole.length; continue; } // stray closing tag: drop it
+    const open = stack.splice(at).slice(1).reverse(); // elements opened inside it and never closed
+    if (open.length) { out.push(s.slice(last, m.index), open.map((n) => `</${n}>`).join('')); last = m.index; }
+  }
+  out.push(s.slice(last), stack.reverse().map((n) => `</${n}>`).join(''));
+  return out.join('');
+}
 
 // File extensions by which a video podcast is recognised
 const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv)(\?|$)/i;

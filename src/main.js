@@ -750,6 +750,61 @@ async function directorySearch(term, countryCode, fields) {
   return out;
 }
 
+/* ---------- macOS menu bar ---------- */
+// macOS always shows a menu bar. Instead of Electron's standard menu (English, with developer entries such as 'Reload' or 'Toggle
+// Developer Tools') Podiverse has its own menu. Its texts come from the UI: after every language change the renderer sends them
+// (menu:labels, translated with the files i18n-*.js) together with the switches that show or hide entries (Discover, statistics).
+// Until then English texts are used. A click sends 'menu:cmd' with the command name to the renderer, which carries it out like the
+// matching button. PODIVERSE_MAC_MENU=1 builds the menu on other systems too (for testing only).
+const MAC_MENU = process.platform === 'darwin' || !!process.env.PODIVERSE_MAC_MENU;
+const MENU_EN = {
+  about: 'About Podiverse', settings: 'Settings…', hide: 'Hide Podiverse', hideOthers: 'Hide Others', showAll: 'Show All', quit: 'Quit Podiverse',
+  file: 'File', addFeed: 'Add Feed…', import: 'Import OPML…', export: 'Export OPML…', refresh: 'Refresh All', close: 'Close Window',
+  edit: 'Edit', undo: 'Undo', redo: 'Redo', cut: 'Cut', copy: 'Copy', paste: 'Paste', selectAll: 'Select All',
+  view: 'View', home: 'Listen Now', discover: 'Discover', shows: 'Shows', latest: 'Latest Episodes', queue: 'Up Next', saved: 'Saved', downloads: 'Downloads',
+  search: 'Search', stats: 'Statistics', fullscreen: 'Enter Full Screen',
+  playback: 'Playback', playPause: 'Play/Pause', back: 'Skip Back', fwd: 'Skip Forward',
+  window: 'Window', minimize: 'Minimize', zoom: 'Zoom', front: 'Bring All to Front',
+};
+let menuState = { labels: MENU_EN, discoverOn: true, stats: true };
+function buildMacMenu(update) {
+  menuState = { ...menuState, ...update, labels: { ...MENU_EN, ...((update && update.labels) || menuState.labels) } };
+  const L = menuState.labels;
+  const cmd = (c) => () => send('menu:cmd', c);
+  const views = ['home', 'discover', 'shows', 'latest', 'queue', 'saved', 'downloads'].filter((v) => v !== 'discover' || menuState.discoverOn);
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: 'Podiverse', submenu: [
+      { role: 'about', label: L.about }, { type: 'separator' },
+      { label: L.settings, accelerator: 'CmdOrCtrl+,', click: cmd('settings') }, { type: 'separator' },
+      { role: 'hide', label: L.hide }, { role: 'hideOthers', label: L.hideOthers }, { role: 'unhide', label: L.showAll }, { type: 'separator' },
+      { role: 'quit', label: L.quit },
+    ] },
+    { label: L.file, submenu: [
+      { label: L.addFeed, accelerator: 'CmdOrCtrl+N', click: cmd('addFeed') },
+      { label: L.import, click: cmd('import') }, { label: L.export, click: cmd('export') }, { type: 'separator' },
+      { label: L.refresh, accelerator: 'CmdOrCtrl+R', click: cmd('refresh') }, { type: 'separator' },
+      { role: 'close', label: L.close },
+    ] },
+    { label: L.edit, submenu: [
+      { role: 'undo', label: L.undo }, { role: 'redo', label: L.redo }, { type: 'separator' },
+      { role: 'cut', label: L.cut }, { role: 'copy', label: L.copy }, { role: 'paste', label: L.paste }, { role: 'selectAll', label: L.selectAll },
+    ] },
+    { label: L.view, submenu: [
+      ...views.map((v, i) => ({ label: L[v], accelerator: 'CmdOrCtrl+' + (i + 1), click: cmd('nav:' + v) })), { type: 'separator' },
+      { label: L.search, accelerator: 'CmdOrCtrl+F', click: cmd('search') },
+      ...(menuState.stats ? [{ label: L.stats, click: cmd('stats') }] : []), { type: 'separator' },
+      { role: 'togglefullscreen', label: L.fullscreen },
+    ] },
+    { label: L.playback, submenu: [
+      { label: L.playPause, click: cmd('playPause') },
+      { label: L.back, accelerator: 'CmdOrCtrl+Left', click: cmd('back') }, { label: L.fwd, accelerator: 'CmdOrCtrl+Right', click: cmd('fwd') },
+    ] },
+    { label: L.window, role: 'window', submenu: [
+      { role: 'minimize', label: L.minimize }, { role: 'zoom', label: L.zoom }, { type: 'separator' }, { role: 'front', label: L.front },
+    ] },
+  ]));
+}
+
 // IPC: answers to requests from the UI (ipcMain.handle). Each function corresponds to an entry in preload.js.
 /* ---------- IPC ---------- */
 // Registers a request handler. If the database is already closed (e.g. while quitting), null is returned instead of an error.
@@ -826,7 +881,7 @@ async function analyzeEntries(session, entries, secondPass) {
     const failed = [];
     await Promise.all(list.map((o) => feedLimit(async () => {
       if (session.cancelled) return;
-      try { await analyzeOne(session, o); } catch (e) { failed.push({ o, permanent: !!e.permanent }); }
+      try { await analyzeOne(session, o); } catch (e) { failed.push({ o, permanent: !!e.permanent, error: String((e && e.message) || e).slice(0, 200) }); }
       send('opml:progress', { done: ++done, total: list.length, retry });
     })));
     return failed;
@@ -837,7 +892,8 @@ async function analyzeEntries(session, entries, secondPass) {
   const failed2 = !secondPass || session.cancelled || !again.length ? [] : await pass(again, true);
   // Without the second pass the feeds of the first pass that failed (for any reason) are the final failures
   const finalFailed = secondPass ? [...failed1.filter((f) => f.permanent), ...failed2] : failed1;
-  session.failed = finalFailed.map((f) => ({ url: f.o.url, title: f.o.title || f.o.url }));
+  // error = reason of the last failed attempt (shown next to the name in the selection dialog)
+  session.failed = finalFailed.map((f) => ({ url: f.o.url, title: f.o.title || f.o.url, error: f.error }));
   session.fail = session.failed.length;
 }
 // Step 2 for the whole file: starts from empty results (the file's own duplicates are already counted as "already subscribed")
@@ -1127,6 +1183,13 @@ function registerIpc() {
     return rows.length;
   });
   // Set the window title (shows 'Podcast - Episode' during playback)
+  // Texts and switches of the macOS menu (see buildMacMenu); only strings are taken over
+  ipcMain.handle('menu:labels', (_e, d) => {
+    if (!MAC_MENU || !d || typeof d !== 'object') return;
+    const labels = {};
+    for (const k of Object.keys(MENU_EN)) if (typeof (d.labels || {})[k] === 'string') labels[k] = d.labels[k].slice(0, 100);
+    buildMacMenu({ labels, discoverOn: d.discoverOn !== false, stats: d.stats !== false });
+  });
   ipcMain.handle('title:set', (_e, s) => { if (win && !win.isDestroyed()) win.setTitle(String(s || 'Podiverse').slice(0, 300)); });
   // Read/change settings. After a change the color scheme and download parallelism are applied immediately.
   ipcMain.handle('settings:get', () => publicSettings());
@@ -1208,10 +1271,9 @@ app.whenReady().then(async () => {
   });
 
   registerIpc();
-  // On macOS a standard menu (needed for copy/paste and window functions), otherwise no menu
-  Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([
-    { role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
-  ]) : null);
+  // macOS: own menu bar in the language of the UI (see buildMacMenu); Windows/Linux: no menu
+  if (MAC_MENU) { app.setAboutPanelOptions({ applicationName: 'Podiverse', applicationVersion: app.getVersion() }); buildMacMenu({}); }
+  else Menu.setApplicationMenu(null);
   createWindow();
 
   // Development/testing only: PODIVERSE_SHOT=<file.png> saves a screenshot after loading and quits the program

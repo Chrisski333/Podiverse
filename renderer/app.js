@@ -959,6 +959,7 @@ function skipSvg(back, n) {
 }
 // Adjust label and tooltip of the skip buttons to the setting
 function updateSkipUI() {
+  updateMenu(); // the menu names the skip distances too
   el.back.innerHTML = skipSvg(true, SET.skipBack); el.back.title = t('p.back', { n: SET.skipBack });
   el.fwd.innerHTML = skipSvg(false, SET.skipFwd); el.fwd.title = t('p.fwd', { n: SET.skipFwd });
 }
@@ -1235,7 +1236,7 @@ const passesFilter = (language, cats, filter) => !filter
 // Options: title/hint/summary = texts, items = [{ language, cats }] (one per podcast on offer), countKey = translation key of the
 // "n of total" line, goLabel = text of the confirm button, onGo(filter) = called with the filter (null = everything),
 // onCancel = called when the dialog is dismissed with the cancel button or the close button,
-// failed = optional [{ url, title }]: podcasts that could not be loaded; they are listed in a collapsible section under the summary,
+// failed = optional [{ url, title, error }]: podcasts that could not be loaded; they are listed with the reason in a collapsible section under the summary,
 // onRetry(progress, isOpen) = optional async function behind the "check again" link next to that section; progress({ done, total }) reports its
 // progress and isOpen() tells whether this dialog is still on screen (the user may close it while the check is running). It returns true if it took over (it opened an updated dialog, or the import was cancelled meanwhile) and false if nothing changed.
 function openSelectionDialog({ title, hint, summary, failed, onRetry, items, countKey, goLabel, onGo, onCancel }) {
@@ -1303,7 +1304,7 @@ function openSelectionDialog({ title, hint, summary, failed, onRetry, items, cou
     // Collapsible list with the names of the podcasts that cannot be imported (the full address is shown as a tooltip)
     failed && failed.length ? h('div', { class: 'failrow' },
       h('details', { class: 'faillist' }, h('summary', null, t('imp.failedList', { n: failed.length })),
-        h('ul', null, failed.map((f) => h('li', { title: f.url }, f.title)))),
+        h('ul', null, failed.map((f) => h('li', { title: f.url }, f.title, f.error ? h('span', { class: 'why' }, ' – ' + errText(f.error)) : null)))),
       onRetry ? recheck : null) : null,
     h('div', { class: 'expcols' }, dims.filter((d) => d.opts.length).map(list)),
     count,
@@ -1571,10 +1572,35 @@ async function openStats(period = '7d') {
   overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
 }
 $('#btn-stats').onclick = () => openStats('7d');
-// 'Discover' switched on/off in the settings: the sidebar entry is shown or hidden
-function applyDiscoverUI() { buildNav(); highlightNav(); updateBadges(); }
-// Show the statistics button only if statistics are enabled in the settings
-const applyStatsUI = () => $('#btn-stats').classList.toggle('hidden', SET.stats === false);
+// 'Discover' switched on/off in the settings: the sidebar entry (and the entry of the macOS menu) is shown or hidden
+function applyDiscoverUI() { buildNav(); highlightNav(); updateBadges(); updateMenu(); }
+// Show the statistics button (and the menu entry) only if statistics are enabled in the settings
+const applyStatsUI = () => { $('#btn-stats').classList.toggle('hidden', SET.stats === false); updateMenu(); };
+
+/* ================= macOS menu ================= */
+// Sends the texts of the menu bar in the UI language to the main process (see buildMacMenu in main.js), together with the switches for
+// Discover and statistics. Called after every change of the language, of these settings and of the skip distances.
+function updateMenu() {
+  const k = (key) => t('menu.' + key);
+  const labels = { about: k('about'), settings: k('settings'), hide: k('hide'), hideOthers: k('hideOthers'), showAll: k('showAll'), quit: k('quit'),
+    file: k('file'), addFeed: t('feed.add'), import: t('opml.import'), export: t('opml.export'), refresh: t('refresh.all'), close: k('close'),
+    edit: k('edit'), undo: k('undo'), redo: k('redo'), cut: k('cut'), copy: k('copy'), paste: k('paste'), selectAll: k('selectAll'),
+    view: k('view'), search: k('search'), stats: t('stats.open'), fullscreen: k('fullscreen'),
+    playback: k('playback'), playPause: k('playPause'), back: t('p.back', { n: SET.skipBack }), fwd: t('p.fwd', { n: SET.skipFwd }),
+    window: k('window'), minimize: k('minimize'), zoom: k('zoom'), front: k('front') };
+  for (const v of ['home', 'discover', 'shows', 'latest', 'queue', 'saved', 'downloads']) labels[v] = t('nav.' + v);
+  api.setMenu({ labels, discoverOn: SET.discoverOn !== false, stats: SET.stats !== false });
+}
+// Commands of the menu: they do the same as the matching buttons and keys
+api.on('menu:cmd', (c) => {
+  if (c.startsWith('nav:')) { closeOverlay(); go({ name: c.slice(4) }); return; }
+  const run = {
+    settings: openSettings, addFeed: openAddFeed, import: startImport, export: openExportDialog, refresh: () => api.shows.refresh(null),
+    search: () => { searchInput.focus(); searchInput.select(); }, stats: () => openStats('7d'),
+    playPause: togglePlay, back: () => seekBy(-SET.skipBack), fwd: () => seekBy(SET.skipFwd),
+  }[c];
+  if (run) run();
+});
 
 // Settings: SET mirrors the settings from the main process (settings.json); saveSetting() stores changes there
 /* ================= Settings ================= */

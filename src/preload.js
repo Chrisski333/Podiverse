@@ -26,11 +26,12 @@ contextBridge.exposeInMainWorld('podiverse', {
   discover: { block: inv('discover:block'), blockedCount: inv('discover:blockedCount'), unblockAll: inv('discover:unblockAll') },
   stats: { add: inv('stats:add'), get: inv('stats:get') },
   setTitle: inv('title:set'),
+  setMenu: inv('menu:labels'),
   settings: { get: inv('settings:get'), set: inv('settings:set'), pickDir: inv('settings:pickDir') },
   openExternal: inv('open:external'),
   // Receive events from the main process. Only the channels listed here are allowed. Returns: function to unsubscribe.
   on(channel, cb) {
-    if (!['data:changed', 'dl:state', 'dl:progress', 'refresh:state', 'opml:progress'].includes(channel)) return () => {};
+    if (!['data:changed', 'dl:state', 'dl:progress', 'refresh:state', 'opml:progress', 'menu:cmd'].includes(channel)) return () => {};
     const f = (_e, d) => cb(d);
     ipcRenderer.on(channel, f);
     return () => ipcRenderer.removeListener(channel, f);
