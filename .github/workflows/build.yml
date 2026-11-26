@@ -7,7 +7,8 @@
 # The packages are attached to the run as downloadable artifacts. They are not signed (no certificates are configured).
 # Retention: the packages of the newest build are kept for 90 days. After every successful build the job 'cleanup' deletes the packages
 # of older builds once a newer build has existed for 7 days (GitHub fixes the retention when a file is uploaded, so 'shortening' it means
-# deleting). The same clean-up also runs daily - GitHub runs such schedules only for workflows on the default branch.
+# deleting); at most 10 builds are kept - beyond that the oldest are deleted right away. The same clean-up also runs daily - GitHub runs
+# such schedules only for workflows on the default branch.
 name: Build
 
 on:
@@ -63,6 +64,7 @@ jobs:
           retention-days: 90
 
   # Deletes the packages of older builds once a newer build has existed for 7 days; the newest build keeps its packages (90 days).
+  # At most MAX_BUILDS builds are kept: the oldest beyond that number are deleted at once, even if they were replaced less than 7 days ago.
   # Runs after a build only if all three platforms succeeded (a failed build leaves the previous packages alone), and on the daily schedule.
   cleanup:
     needs: build
@@ -75,7 +77,7 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
-            const KEEP = 7 * 864e5;
+            const KEEP = 7 * 864e5, MAX_BUILDS = 10;
             const arts = (await github.paginate(github.rest.actions.listArtifactsForRepo, { owner, repo, per_page: 100 }))
               .filter((a) => !a.expired && /^Podiverse-(mac|windows|linux)$/.test(a.name));
             // One entry per build run; its time is the upload time of its newest package
@@ -86,11 +88,13 @@ jobs:
             }
             const list = [...runs.values()].sort((x, y) => y.at - x.at);
             if (list.length) core.info(`newest build: run ${list[0].id} (kept)`);
-            // An older build has been replaced since the next newer build appeared; 7 days after that its packages are deleted
+            // An older build has been replaced since the next newer build appeared; 7 days after that its packages are deleted.
+            // Builds beyond the newest MAX_BUILDS are deleted right away.
             for (let i = 1; i < list.length; i++) {
               const replacedAt = list[i - 1].at;
-              if (Date.now() - replacedAt >= KEEP) {
+              const tooMany = i >= MAX_BUILDS, expired = Date.now() - replacedAt >= KEEP;
+              if (tooMany || expired) {
                 for (const a of list[i].arts) await github.rest.actions.deleteArtifact({ owner, repo, artifact_id: a.id });
-                core.info(`run ${list[i].id}: packages deleted (replaced on ${new Date(replacedAt).toISOString().slice(0, 10)})`);
+                core.info(`run ${list[i].id}: packages deleted (${tooMany ? 'more than ' + MAX_BUILDS + ' builds' : 'replaced on ' + new Date(replacedAt).toISOString().slice(0, 10)})`);
               } else core.info(`run ${list[i].id}: kept until ${new Date(replacedAt + KEEP).toISOString().slice(0, 10)}`);
             }
