@@ -4,11 +4,11 @@
 #   Linux   -> AppImage + .deb
 # Started by hand (Actions tab -> "Build" -> "Run workflow", once this file is on the default branch), by pushing a tag such as v1.5.1,
 # or by a push to a development branch (main-*) whose commit message contains "[build]" (other pushes skip the build right away).
-# The packages are attached to the run as downloadable artifacts. They are not signed (no certificates are configured).
-# Retention: the packages of the newest build are kept for 90 days. After every successful build the job 'cleanup' deletes the packages
-# of older builds once a newer build has existed for 7 days (GitHub fixes the retention when a file is uploaded, so 'shortening' it means
-# deleting); at most 10 builds are kept - beyond that the oldest are deleted right away. The same clean-up also runs daily - GitHub runs
-# such schedules only for workflows on the default branch.
+# The packages are published as a GitHub release named after the version in package.json (e.g. v1.6.2); building the same version
+# again replaces its files. Releases do not count towards the storage for Actions artifacts. They are not signed (no certificates).
+# Clean-up (job 'cleanup'): the newest release is kept; older ones are deleted once a newer release has existed for 7 days, and at most
+# 10 releases are kept - beyond that the oldest are deleted right away. Old build artifacts (from before the switch to releases) are
+# deleted as well. The same clean-up also runs daily - GitHub runs such schedules only for workflows on the default branch.
 name: Build
 
 on:
@@ -20,24 +20,45 @@ on:
     - cron: '17 3 * * *'   # daily clean-up only (see the job 'cleanup')
 
 jobs:
-  build:
-    # Branch pushes only build when asked for with "[build]" in the commit message
-    # (and the daily schedule only cleans up)
+  # Creates the release of the version in package.json (if it does not exist yet), so that the three builds can upload into it
+  prepare:
+    # Branch pushes only build when asked for with "[build]" in the commit message; the daily schedule only cleans up
     if: github.event_name != 'schedule' && (github.event_name != 'push' || startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '[build]'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        run: echo "tag=v$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists - its files will be replaced"
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "Podiverse ${TAG#v}" \
+              --notes "Podiverse ${TAG#v} – built from commit ${GITHUB_SHA::7}. Not signed: on macOS open the app the first time with right click → Open; Windows SmartScreen may warn."
+          fi
+
+  build:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-latest
             args: --mac --arm64 --x64
-            name: mac
           - os: windows-latest
             args: --win
-            name: windows
           - os: ubuntu-latest
             args: --linux
-            name: linux
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
       # Node.js 26 (current LTS) builds the app. The actions themselves (v7) run on GitHub's own Node.js 24 runtime, which they declare;
@@ -47,54 +68,54 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      # --publish never: only build, do not upload to a release. Without a certificate the macOS build stays unsigned.
+      # --publish never: electron-builder only builds; the next step uploads. Without a certificate the macOS build stays unsigned.
       - run: npx electron-builder ${{ matrix.args }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - uses: actions/upload-artifact@v7
-        with:
-          name: Podiverse-${{ matrix.name }}
-          path: |
-            dist/*.dmg
-            dist/*.zip
-            dist/*.exe
-            dist/*.AppImage
-            dist/*.deb
-          if-no-files-found: error
-          retention-days: 90
+      # Upload the packages into the release (--clobber replaces files of the same name when a version is built again)
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          shopt -s nullglob
+          files=(dist/*.dmg dist/*.zip dist/*.exe dist/*.AppImage dist/*.deb)
+          if [ ${#files[@]} -eq 0 ]; then echo "no packages found"; exit 1; fi
+          gh release upload "$TAG" "${files[@]}" --clobber
 
-  # Deletes the packages of older builds once a newer build has existed for 7 days; the newest build keeps its packages (90 days).
-  # At most MAX_BUILDS builds are kept: the oldest beyond that number are deleted at once, even if they were replaced less than 7 days ago.
-  # Runs after a build only if all three platforms succeeded (a failed build leaves the previous packages alone), and on the daily schedule.
+  # Deletes older releases (7 days after a newer one appeared; at most 10 are kept) and the old build artifacts.
+  # Runs after a build only if all three platforms succeeded (a failed build leaves the previous releases alone), and on the daily schedule.
   cleanup:
     needs: build
     if: always() && (github.event_name == 'schedule' || needs.build.result == 'success')
     runs-on: ubuntu-latest
     permissions:
+      contents: write
       actions: write
     steps:
       - uses: actions/github-script@v9
         with:
           script: |
             const { owner, repo } = context.repo;
-            const KEEP = 7 * 864e5, MAX_BUILDS = 10;
-            const arts = (await github.paginate(github.rest.actions.listArtifactsForRepo, { owner, repo, per_page: 100 }))
-              .filter((a) => !a.expired && /^Podiverse-(mac|windows|linux)$/.test(a.name));
-            // One entry per build run; its time is the upload time of its newest package
-            const runs = new Map();
-            for (const a of arts) {
-              const r = runs.get(a.workflow_run.id) || { id: a.workflow_run.id, at: 0, arts: [] };
-              r.at = Math.max(r.at, Date.parse(a.created_at)); r.arts.push(a); runs.set(r.id, r);
-            }
-            const list = [...runs.values()].sort((x, y) => y.at - x.at);
-            if (list.length) core.info(`newest build: run ${list[0].id} (kept)`);
-            // An older build has been replaced since the next newer build appeared; 7 days after that its packages are deleted.
-            // Builds beyond the newest MAX_BUILDS are deleted right away.
+            const KEEP = 7 * 864e5, MAX_RELEASES = 10;
+            // Releases of this workflow (tags vX.Y.Z), newest first by creation time
+            const list = (await github.paginate(github.rest.repos.listReleases, { owner, repo, per_page: 100 }))
+              .filter((r) => /^v\d+\.\d+\.\d+$/.test(r.tag_name)).map((r) => ({ id: r.id, tag: r.tag_name, at: Date.parse(r.created_at) }))
+              .sort((x, y) => y.at - x.at);
+            if (list.length) core.info(`newest release: ${list[0].tag} (kept)`);
+            // An older release has been replaced since the next newer one appeared; 7 days after that it is deleted (with its tag).
+            // Releases beyond the newest MAX_RELEASES are deleted right away.
             for (let i = 1; i < list.length; i++) {
               const replacedAt = list[i - 1].at;
-              const tooMany = i >= MAX_BUILDS, expired = Date.now() - replacedAt >= KEEP;
+              const tooMany = i >= MAX_RELEASES, expired = Date.now() - replacedAt >= KEEP;
               if (tooMany || expired) {
-                for (const a of list[i].arts) await github.rest.actions.deleteArtifact({ owner, repo, artifact_id: a.id });
-                core.info(`run ${list[i].id}: packages deleted (${tooMany ? 'more than ' + MAX_BUILDS + ' builds' : 'replaced on ' + new Date(replacedAt).toISOString().slice(0, 10)})`);
-              } else core.info(`run ${list[i].id}: kept until ${new Date(replacedAt + KEEP).toISOString().slice(0, 10)}`);
+                await github.rest.repos.deleteRelease({ owner, repo, release_id: list[i].id });
+                try { await github.rest.git.deleteRef({ owner, repo, ref: 'tags/' + list[i].tag }); } catch { /* tag already gone */ }
+                core.info(`${list[i].tag}: deleted (${tooMany ? 'more than ' + MAX_RELEASES + ' releases' : 'replaced on ' + new Date(replacedAt).toISOString().slice(0, 10)})`);
+              } else core.info(`${list[i].tag}: kept until ${new Date(replacedAt + KEEP).toISOString().slice(0, 10)}`);
             }
+            // Build artifacts from before the switch to releases: no longer needed, they only take storage
+            const arts = (await github.paginate(github.rest.actions.listArtifactsForRepo, { owner, repo, per_page: 100 }))
+              .filter((a) => !a.expired && /^Podiverse-(mac|windows|linux)$/.test(a.name));
+            for (const a of arts) await github.rest.actions.deleteArtifact({ owner, repo, artifact_id: a.id });
+            if (arts.length) core.info(`old build artifacts deleted: ${arts.length}`);
