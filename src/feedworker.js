@@ -2,6 +2,7 @@
 // Feed parser: runs in a worker thread (started by main.js) so that parsing large feeds (thousands of episodes) does not block the UI.
 // Handles two kinds of jobs: podcast feeds (RSS) and OPML files (list of feeds).
 const { parentPort } = require('worker_threads');
+const crypto = require('crypto');
 const { XMLParser } = require('fast-xml-parser');
 
 // XML parser: attributes are kept with the prefix '@_', values are not converted to numbers automatically (titles such as '007' stay text).
@@ -253,8 +254,15 @@ function readFeed(doc) {
   return { show, episodes };
 }
 
-// Messages from main.js: { id, xml, outlines }. The reply contains the same id so that main.js can assign it to the right job.
-parentPort.on('message', ({ id, xml, outlines }) => {
+// Fingerprint of a feed: SHA-1 of its text plus PARSER_VERSION. If a feed has the same fingerprint as at its last update, nothing in it
+// changed: main.js then skips parsing and writing it (most feeds do not change between two updates, and most servers do not support
+// conditional requests). PARSER_VERSION is raised whenever the reading of feeds changes, so that every feed is read anew once.
+const PARSER_VERSION = '1.6.2';
+const fingerprint = (xml) => crypto.createHash('sha1').update(PARSER_VERSION).update(xml).digest('hex');
+
+// Messages from main.js: { id, xml, outlines, prevHash }. The reply contains the same id so that main.js can assign it to the right job.
+// For feeds the result carries the fingerprint (hash); if it equals prevHash the result is just { unchanged: true, hash }.
+parentPort.on('message', ({ id, xml, outlines, prevHash }) => {
   try {
     if (outlines) {
       // OPML: collect all <outline> entries with a feed address (xmlUrl) - also from nested folders; the spelling of the attribute is handled generously
@@ -270,7 +278,8 @@ parentPort.on('message', ({ id, xml, outlines }) => {
       })(doc.opml);
       parentPort.postMessage({ id, result: out });
     } else {
-      parentPort.postMessage({ id, result: parse(xml) });
+      const hash = fingerprint(xml);
+      parentPort.postMessage({ id, result: hash === prevHash ? { unchanged: true, hash } : { ...parse(xml), hash } });
     }
   } catch (e) {
     parentPort.postMessage({ id, error: String(e.message || e) });

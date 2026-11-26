@@ -42,7 +42,9 @@ CREATE TABLE IF NOT EXISTS shows(
   first_fail INTEGER,
   last_fail INTEGER,
   last_error TEXT,
-  fail_perm INTEGER NOT NULL DEFAULT 0
+  fail_perm INTEGER NOT NULL DEFAULT 0,
+  -- Fingerprint of the feed text at the last update (see feedworker.js): an unchanged feed is neither parsed nor written again
+  feed_hash TEXT
 );
 -- Fast access to the subscribed shows
 CREATE INDEX IF NOT EXISTS idx_shows_sub ON shows(subscribed);
@@ -130,13 +132,15 @@ function open(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32000;');
   db.exec(SCHEMA);
-  // Columns added by later versions are added to database files of earlier versions: dl_keep (1.4), the update failure columns (1.5.3)
+  // Columns added by later versions are added to database files of earlier versions: dl_keep (1.4), the update failure columns (1.5.3),
+  // feed_hash (1.6.2)
   const addCols = (table, cols) => {
     const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
     for (const [name, def] of cols) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
   };
   addCols('episodes', [['dl_keep', 'INTEGER NOT NULL DEFAULT 0']]);
-  addCols('shows', [['fail_count', 'INTEGER NOT NULL DEFAULT 0'], ['first_fail', 'INTEGER'], ['last_fail', 'INTEGER'], ['last_error', 'TEXT'], ['fail_perm', 'INTEGER NOT NULL DEFAULT 0']]);
+  addCols('shows', [['fail_count', 'INTEGER NOT NULL DEFAULT 0'], ['first_fail', 'INTEGER'], ['last_fail', 'INTEGER'], ['last_error', 'TEXT'], ['fail_perm', 'INTEGER NOT NULL DEFAULT 0'],
+    ['feed_hash', 'TEXT']]);
   return db;
 }
 

@@ -211,10 +211,11 @@ function getWorker() {
 }
 // Sends XML to a worker for parsing. outlines=true: the text is an OPML file (list of feed URLs), otherwise a podcast feed.
 // Returns a promise with the result or an error.
-function parseInWorker(xml, outlines = false) {
+// prevHash: fingerprint of the feed at its last update; if the text still has it, the worker answers just { unchanged: true, hash }
+function parseInWorker(xml, outlines = false, prevHash = null) {
   return new Promise((res, rej) => {
     const id = ++wid; wpending.set(id, { res, rej });
-    getWorker().postMessage({ id, xml, outlines });
+    getWorker().postMessage({ id, xml, outlines, prevHash });
   });
 }
 
@@ -435,13 +436,16 @@ async function refreshShow(id, force) {
   try {
     const meta = await fetchFeed(s.feed_url, force ? {} : { etag: s.etag, lm: s.last_modified });
     const feedUrl = (meta.movedTo && moveFeedUrl(id, s.feed_url, meta.movedTo)) || s.feed_url;
-    if (meta.notModified) {
+    // The feed did not change - the server says so (304) or its fingerprint is the same as at the last update: nothing to read or write.
+    // (A forced update - 'Refresh' of a single show - reads it anyway.)
+    const parsed = meta.notModified ? null : await parseInWorker(meta.text, false, force ? null : s.feed_hash);
+    if (!parsed || parsed.unchanged) {
       db.prepare('UPDATE shows SET last_refresh=? WHERE id=?').run(Date.now(), id);
       recordSuccess(id);
       return { newIds: [] };
     }
-    const parsed = await parseInWorker(meta.text);
     const r = applyFeed(feedUrl, parsed, meta);
+    db.prepare('UPDATE shows SET feed_hash=? WHERE id=?').run(parsed.hash, id);
     recordSuccess(id);
     const nu = parsed.show.newFeedUrl;
     if (nu && /^https?:\/\//i.test(nu) && normUrl(nu) !== normUrl(feedUrl)) {
@@ -1423,8 +1427,9 @@ app.whenReady().then(async () => {
       }, Number(process.env.PODIVERSE_SHOT_DELAY) || 3000);
     }
   });
-  // Shortly after startup update all podcasts (if enabled); afterwards a timer checks every minute whether the interval has elapsed
-  setTimeout(() => { if (settings.onStart) refreshAll(false, { startup: true }); }, 1500);
+  // After startup update all podcasts (if enabled) - only once the start view has been built (5 seconds), so that the update does not
+  // compete with it; afterwards a timer checks every minute whether the interval has elapsed
+  setTimeout(() => { if (settings.onStart) refreshAll(false, { startup: true }); }, 5000);
   setInterval(autoRefreshTick, 60e3);
 });
 
