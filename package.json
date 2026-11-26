@@ -51,7 +51,8 @@
     "linux": {
       "target": [
         "AppImage",
-        "deb"
+        "deb",
+        "pacman"
       ],
       "category": "AudioVideo;Audio;Player",
       "maintainer": "Podiverse",
@@ -62,6 +63,25 @@
         }
       },
       "icon": "build/icon.png"
+    },
+    "pacman": {
+      "artifactName": "${name}-${version}-1-x86_64.pkg.tar.xz",
+      "depends": [
+        "gtk3",
+        "nss",
+        "alsa-lib",
+        "libxss",
+        "libxtst",
+        "at-spi2-core",
+        "libdrm",
+        "mesa",
+        "libnotify",
+        "xdg-utils"
+      ],
+      "fpm": [
+        "--description",
+        "Podiverse - subscribe to, download and listen to podcasts (audio and video)"
+      ]
     }
   },
   "devDependencies": {

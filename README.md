@@ -28,7 +28,7 @@ Build installable packages (on the respective system, or via CI):
 ```
 npm run dist:win     # NSIS installer + portable .exe
 npm run dist:mac     # .dmg + .zip
-npm run dist:linux   # AppImage + .deb
+npm run dist:linux   # AppImage + .deb + Arch package (.pkg.tar.xz; needs bsdtar from libarchive-tools)
 npm run icon         # regenerate build/icon.png
 ```
 
