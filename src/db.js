@@ -127,10 +127,12 @@ CREATE TABLE IF NOT EXISTS queue(
 //   WAL journal + synchronous=NORMAL  -> fast writes, still safe on a crash
 //   foreign_keys=ON                   -> episodes are deleted together with their show (ON DELETE CASCADE)
 //   temp_store/cache_size             -> large lists stay smooth
+//   busy_timeout                      -> the main process and the update process (updater.js) wait for each other's short write
+//                                        transactions instead of failing
 // Then the schema is created.
 function open(file) {
   const db = new DatabaseSync(file);
-  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32000;');
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32000; PRAGMA busy_timeout=5000;');
   db.exec(SCHEMA);
   // Columns added by later versions are added to database files of earlier versions: dl_keep (1.4), the update failure columns (1.5.3),
   // feed_hash (1.6.2)

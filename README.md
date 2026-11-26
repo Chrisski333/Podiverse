@@ -102,7 +102,9 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
 
 - Lists and the show grid are **virtualised**: only visible rows exist in the DOM.
 - Episodes are loaded **page by page** from SQLite (indexes, `LIMIT/OFFSET`), never completely.
-- Feeds are parsed in a **worker thread**, with 6 parallel requests and `If-None-Match`/`If-Modified-Since`; writes happen in one transaction.
+- Updating and subscribing run in a separate **update process** (`src/updater.js`, an Electron utility process next to the main
+  process, with its own database connection): downloading, reading and writing feeds never block the program.
+- Feeds are parsed in a **worker thread** (main process) or in the update process, with 6 parallel requests and `If-None-Match`/`If-Modified-Since`; writes happen in one transaction.
   A feed whose text has not changed since the last update (fingerprint `feed_hash`) is neither parsed nor written again - most servers
   do not answer conditional requests, so without this every update rewrote every feed. The update at startup begins 5 seconds after start.
 - Covers are resized once to 480 px and cached on disk (`podiverse-art://`), with lazy loading. The main process only downloads them;
@@ -121,10 +123,13 @@ Inside `Downloads/` (or the chosen download folder) the episodes are stored as `
 ## Structure
 
 ```
-src/main.js        main process: window, IPC, feeds, downloads, statistics, OPML, protocols
+src/main.js        main process: window, IPC, downloads, statistics, OPML, protocols; hands out update jobs
+src/updater.js     update process: updates/subscribes podcasts (separate process)
+src/feeds.js       loading and storing feeds (network, encoding, database, duplicates, moved/unreachable feeds)
+src/feedparse.js   reading and repairing feeds and OPML files
 src/db.js          SQLite schema and queries (node:sqlite)
 src/home.js        sections of the 'Listen now' view (run in src/homeworker.js)
-src/feedworker.js  RSS/OPML parser in a worker thread
+src/feedworker.js  worker thread of the main process for feedparse.js
 src/preload.js     narrow, secured API for the UI
 renderer/          UI (index.html, styles.css, app.js, i18n-a.js/i18n-b.js = translations, artworker.js = cover resizing)
 tools/make-icon.js generates the icon
