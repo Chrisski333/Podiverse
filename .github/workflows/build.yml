@@ -5,6 +5,9 @@
 # Started by hand (Actions tab -> "Build" -> "Run workflow", once this file is on the default branch), by pushing a tag such as v1.5.1,
 # or by a push to a development branch (main-*) whose commit message contains "[build]" (other pushes skip the build right away).
 # The packages are attached to the run as downloadable artifacts. They are not signed (no certificates are configured).
+# Retention: the packages of the newest build are kept for 90 days. After every successful build the job 'cleanup' deletes the packages
+# of older builds once a newer build has existed for 7 days (GitHub fixes the retention when a file is uploaded, so 'shortening' it means
+# deleting). The same clean-up also runs daily - GitHub runs such schedules only for workflows on the default branch.
 name: Build
 
 on:
@@ -12,11 +15,14 @@ on:
   push:
     tags: ['v*']
     branches: ['main-*']
+  schedule:
+    - cron: '17 3 * * *'   # daily clean-up only (see the job 'cleanup')
 
 jobs:
   build:
     # Branch pushes only build when asked for with "[build]" in the commit message
-    if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '[build]')
+    # (and the daily schedule only cleans up)
+    if: github.event_name != 'schedule' && (github.event_name != 'push' || startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '[build]'))
     strategy:
       fail-fast: false
       matrix:
@@ -54,3 +60,37 @@ jobs:
             dist/*.AppImage
             dist/*.deb
           if-no-files-found: error
+          retention-days: 90
+
+  # Deletes the packages of older builds once a newer build has existed for 7 days; the newest build keeps its packages (90 days).
+  # Runs after a build only if all three platforms succeeded (a failed build leaves the previous packages alone), and on the daily schedule.
+  cleanup:
+    needs: build
+    if: always() && (github.event_name == 'schedule' || needs.build.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const KEEP = 7 * 864e5;
+            const arts = (await github.paginate(github.rest.actions.listArtifactsForRepo, { owner, repo, per_page: 100 }))
+              .filter((a) => !a.expired && /^Podiverse-(mac|windows|linux)$/.test(a.name));
+            // One entry per build run; its time is the upload time of its newest package
+            const runs = new Map();
+            for (const a of arts) {
+              const r = runs.get(a.workflow_run.id) || { id: a.workflow_run.id, at: 0, arts: [] };
+              r.at = Math.max(r.at, Date.parse(a.created_at)); r.arts.push(a); runs.set(r.id, r);
+            }
+            const list = [...runs.values()].sort((x, y) => y.at - x.at);
+            if (list.length) core.info(`newest build: run ${list[0].id} (kept)`);
+            // An older build has been replaced since the next newer build appeared; 7 days after that its packages are deleted
+            for (let i = 1; i < list.length; i++) {
+              const replacedAt = list[i - 1].at;
+              if (Date.now() - replacedAt >= KEEP) {
+                for (const a of list[i].arts) await github.rest.actions.deleteArtifact({ owner, repo, artifact_id: a.id });
+                core.info(`run ${list[i].id}: packages deleted (replaced on ${new Date(replacedAt).toISOString().slice(0, 10)})`);
+              } else core.info(`run ${list[i].id}: kept until ${new Date(replacedAt + KEEP).toISOString().slice(0, 10)}`);
+            }

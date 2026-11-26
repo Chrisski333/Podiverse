@@ -34,6 +34,8 @@ npm run icon         # regenerate build/icon.png
 
 All three platforms can also be built on GitHub: the workflow `.github/workflows/build.yml` (Actions tab -> "Build" -> "Run workflow",
 or push a tag such as `v1.5.1`, or push to a `main-*` branch with `[build]` in the commit message) builds macOS (Apple silicon + Intel), Windows and Linux and attaches the packages to the run.
+The packages of the newest build are kept for 90 days; after each successful build the packages of older builds are deleted once
+a newer build has existed for 7 days (also daily, once the workflow is on the default branch).
 
 On Windows, electron-builder can fail with "path too long" errors when the project lies in a deeply nested folder.
 Building from a short path (e.g. a copy in `C:\pp`) avoids this.
