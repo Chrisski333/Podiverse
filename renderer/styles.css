@@ -121,7 +121,7 @@ h2.sec { font-size: 19px; margin: 26px 0 12px; display: flex; align-items: cente
 .hscroll::-webkit-scrollbar { display: none; }
 .hscroll .card { flex: none; width: 176px; scroll-snap-align: start; }
 .hscroll .card .cwrap { position: relative; cursor: pointer; border-radius: var(--radius); overflow: hidden; }
-.hscroll .card .pl { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.28); color: #fff; opacity: 0; transition: opacity .12s; }
+.hscroll .card .pl { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.28); color: #fff; opacity: 0; transition: opacity .12s; border-radius: var(--radius); }
 .hscroll .card .cwrap:hover .pl { opacity: 1; }
 /* Progress of a started episode: thin bar at the bottom edge of the cover */
 .hscroll .card .bar { position: absolute; left: 8px; right: 8px; bottom: 8px; height: 4px; background: rgba(255,255,255,.45); border-radius: 2px; overflow: hidden; }
@@ -137,7 +137,8 @@ h2.sec { font-size: 19px; margin: 26px 0 12px; display: flex; align-items: cente
 /* Currently playing episode: slightly tinted with the accent color */
 .ep.now { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .ep .cover { width: 92px; flex: none; }
-.ep .pl { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.28); color: #fff; opacity: 0; transition: opacity .12s; }
+/* Play overlay on the cover: same rounded corners as the cover */
+.ep .pl { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.28); color: #fff; opacity: 0; transition: opacity .12s; border-radius: var(--radius); }
 .ep:hover .pl, .ep.now .pl { opacity: 1; }
 .ep .body { flex: 1; min-width: 0; }
 .ep .m { font-size: 12px; color: var(--fg2); text-transform: uppercase; letter-spacing: .02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
