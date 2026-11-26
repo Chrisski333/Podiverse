@@ -1,7 +1,7 @@
 # Builds the installable packages of Podiverse on GitHub's own machines, so that each platform is built on its own system:
 #   macOS   -> .dmg + .zip, for Apple silicon (arm64) and Intel (x64)
 #   Windows -> NSIS installer + portable .exe
-#   Linux   -> AppImage + .deb (Debian/Ubuntu) + .pkg.tar.xz (Arch, e.g. CachyOS)
+#   Linux   -> AppImage + .deb (Debian/Ubuntu) + .rpm (Fedora, openSUSE) + .pkg.tar.xz (Arch, e.g. CachyOS)
 # Started by hand (Actions tab -> "Build" -> "Run workflow", once this file is on the default branch), by pushing a tag such as v1.5.1,
 # or by a push to a development branch (main-*) whose commit message contains "[build]" (other pushes skip the build right away).
 # The packages are published as a GitHub release named after the version in package.json (e.g. v1.6.2); building the same version
@@ -68,9 +68,9 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      # The Arch package (pacman) is built with bsdtar, which the Ubuntu machines do not have
+      # The Arch package (pacman) is built with bsdtar, the .rpm with rpmbuild - the Ubuntu machines have neither
       - if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libarchive-tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libarchive-tools rpm
       # --publish never: electron-builder only builds; the next step uploads. Without a certificate the macOS build stays unsigned.
       - run: npx electron-builder ${{ matrix.args }} --publish never
         env:
@@ -82,7 +82,7 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           shopt -s nullglob
-          files=(dist/*.dmg dist/*.zip dist/*.exe dist/*.AppImage dist/*.deb dist/*.pkg.tar.xz)
+          files=(dist/*.dmg dist/*.zip dist/*.exe dist/*.AppImage dist/*.deb dist/*.rpm dist/*.pkg.tar.xz)
           if [ ${#files[@]} -eq 0 ]; then echo "no packages found"; exit 1; fi
           gh release upload "$TAG" "${files[@]}" --clobber
 

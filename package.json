@@ -52,7 +52,8 @@
       "target": [
         "AppImage",
         "deb",
-        "pacman"
+        "pacman",
+        "rpm"
       ],
       "category": "AudioVideo;Audio;Player",
       "maintainer": "Podiverse",
@@ -63,6 +64,21 @@
         }
       },
       "icon": "build/icon.png"
+    },
+    "rpm": {
+      "artifactName": "${name}-${version}-1.x86_64.rpm",
+      "depends": [
+        "libgtk-3.so.0()(64bit)",
+        "libnss3.so()(64bit)",
+        "libasound.so.2()(64bit)",
+        "libXss.so.1()(64bit)",
+        "libXtst.so.6()(64bit)",
+        "libatspi.so.0()(64bit)",
+        "libdrm.so.2()(64bit)",
+        "libgbm.so.1()(64bit)",
+        "libnotify.so.4()(64bit)",
+        "xdg-utils"
+      ]
     },
     "pacman": {
       "artifactName": "${name}-${version}-1-x86_64.pkg.tar.xz",
