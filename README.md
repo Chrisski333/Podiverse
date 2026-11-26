@@ -84,7 +84,13 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   A "check again" link next to that list tries them once more (a single attempt per click) (e.g. after the connection or the server is back) and updates the lists and numbers.
   While the import is running in the background, a hint with the progress is shown in the sidebar
 - **macOS menu bar**: own menu in the language of the UI (Podiverse, File, Edit, View, Playback, Window) with shortcuts:
-  Cmd+, settings, Cmd+N add feed, Cmd+R refresh all, Cmd+1...7 views, Cmd+F search, Cmd+Left/Right skip
+  Cmd+, settings, Cmd+N add feed, Cmd+R refresh all, Cmd+1...7 views, Cmd+F search, Cmd+Left/Right skip.
+  On Windows and Linux (no menu bar) the same shortcuts work with Ctrl (plus F5 = refresh all)
+- **Operating system integration**: macOS - closing the window only hides it (playback goes on, the Dock icon brings it back), Dock menu
+  with play/pause and skipping, dark mode support declared in the app package. Windows - app id for taskbar/shortcuts/media overlay,
+  buttons skip back / play-pause / skip forward in the taskbar preview. Linux - menu categories Audio/Player and search keywords.
+  All - download progress on the taskbar button / Dock icon / launcher; the computer does not go to sleep while playing or downloading
+- **Unreadable feeds**: if a feed arrives but cannot be read, the "Add feed" window offers to save it to a file for analysis
 - **Settings** (gear at the top right), in four tabs: Interface (language, appearance system/light/dark, button color), Podcasts (update interval, period of "Latest episodes", update at startup, ask before unsubscribing,
   Discover on/off, reset of hidden podcasts), Downloads (folder, parallel downloads, delete after playing), Other (skip distances, statistics)
 

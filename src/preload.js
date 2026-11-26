@@ -27,6 +27,8 @@ contextBridge.exposeInMainWorld('podiverse', {
   stats: { add: inv('stats:add'), get: inv('stats:get') },
   setTitle: inv('title:set'),
   setMenu: inv('menu:labels'),
+  feed: { saveDebug: inv('feed:saveDebug') },
+  setPlaying: inv('app:playing'),
   settings: { get: inv('settings:get'), set: inv('settings:set'), pickDir: inv('settings:pickDir') },
   openExternal: inv('open:external'),
   // Receive events from the main process. Only the channels listed here are allowed. Returns: function to unsubscribe.

@@ -45,6 +45,7 @@
         "zip"
       ],
       "category": "public.app-category.entertainment",
+      "darkModeSupport": true,
       "icon": "build/icon.png"
     },
     "linux": {
@@ -52,9 +53,14 @@
         "AppImage",
         "deb"
       ],
-      "category": "AudioVideo",
+      "category": "AudioVideo;Audio;Player",
       "maintainer": "Podiverse",
       "syncDesktopName": true,
+      "desktop": {
+        "entry": {
+          "Keywords": "podcast;podcasts;rss;feed;audio;video;"
+        }
+      },
       "icon": "build/icon.png"
     }
   },

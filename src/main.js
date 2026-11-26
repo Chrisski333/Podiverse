@@ -9,7 +9,7 @@
 'use strict';
 // Electron modules: app (lifecycle), BrowserWindow (windows), ipcMain (requests from the UI), protocol (custom URL schemes),
 // net (networking with the Chromium stack), shell (system functions), dialog (file dialogs), nativeImage (image processing), Menu, nativeTheme (light/dark)
-const { app, BrowserWindow, ipcMain, protocol, net, shell, dialog, nativeImage, Menu, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, net, shell, dialog, nativeImage, Menu, nativeTheme, powerSaveBlocker } = require('electron');
 // Node standard modules: paths, file system, hashes, streams and worker threads
 const path = require('path');
 const fs = require('fs');
@@ -33,6 +33,9 @@ protocol.registerSchemesAsPrivileged([
 // out of the real user profile. Must happen before requestSingleInstanceLock and before the 'ready' event.
 if (process.env.PODIVERSE_DATA) app.setPath('userData', process.env.PODIVERSE_DATA);
 // Allow only one program instance; a second instance quits and brings the first one to the front (see 'second-instance' below)
+// Windows: the app id groups the taskbar buttons and links shortcuts, notifications and the media overlay to Podiverse
+// (the same id as build.appId in package.json, which the installer gives to its shortcuts)
+if (process.platform === 'win32') app.setAppUserModelId('app.podiverse.desktop');
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 
@@ -272,7 +275,9 @@ function decodeFeed(buf, contentType) {
   if (!/^utf-?8$/.test(label)) {
     let utf8 = null;
     try { utf8 = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { /* not valid UTF-8: the declared encoding is right */ }
-    if (utf8 !== null && !/^utf-?16/.test(label)) return utf8;
+    // (UTF-16 has already been recognised above by its byte order mark or zero bytes - a feed that only claims to be UTF-16 is not)
+    if (utf8 !== null) return utf8;
+    if (/^utf-?16/.test(label)) return dec('utf-8');
     const other = dec(label); if (other !== null) return other;
   }
   return dec('utf-8');
@@ -359,6 +364,13 @@ const dupResult = (s) => ({ duplicate: true, showId: s.id, title: s.title });
 
 // Loads a feed and stores it. opts.subscribe=true: also subscribe - duplicates are checked first
 // (once before fetching by URL, once after parsing also by title+author). Without subscribe only a preview show is created.
+// Feeds that were downloaded but could not be read (the last 5, address -> text exactly as received). The 'Add feed' window offers to
+// save such a feed to a file (feed:saveDebug) so that the defect can be analysed.
+const unreadable = new Map();
+function rememberUnreadable(url, text) {
+  unreadable.delete(url); unreadable.set(url, text);
+  while (unreadable.size > 5) unreadable.delete(unreadable.keys().next().value);
+}
 async function loadFeed(feedUrl, opts = {}) {
   feedUrl = feedUrl.trim();
   // Only web addresses are allowed (a manipulated OPML file could otherwise smuggle in file:// URLs)
@@ -367,7 +379,9 @@ async function loadFeed(feedUrl, opts = {}) {
   const meta = await fetchFeed(feedUrl);
   // A feed that moved for good (permanent redirect) is stored under its new address right away
   if (meta.movedTo && /^https?:\/\//i.test(meta.movedTo)) feedUrl = meta.movedTo;
-  const parsed = await parseInWorker(meta.text);
+  let parsed;
+  try { parsed = await parseInWorker(meta.text); }
+  catch (e) { rememberUnreadable(feedUrl, meta.text); throw e; }
   if (opts.subscribe) { // the check and the write follow each other synchronously -> no race during a parallel import
     const d = findSubscribedByUrl(feedUrl) || findSubscribedByName(parsed.show.title, parsed.show.author, null);
     if (d) return dupResult(d);
@@ -545,6 +559,26 @@ function removeIfEmpty(dir) {
   if (path.resolve(dir) === path.resolve(dlDir()) || path.resolve(dir) === path.resolve(dirs.downloads)) return;
   fs.promises.rmdir(dir).catch(() => { /* not empty or already gone */ });
 }
+/* ---------- System integration (all platforms) ---------- */
+// Progress of all running downloads on the taskbar button (Windows), the Dock icon (macOS) or the launcher (Linux, where supported):
+// share of the received bytes; 'indeterminate' while sizes are unknown; removed when nothing is downloading any more.
+function showDlProgress() {
+  if (!win || win.isDestroyed()) return;
+  let rec = 0, tot = 0, unknown = false;
+  for (const st of dl.active.values()) { if (st.total) { rec += st.received; tot += st.total; } else unknown = true; }
+  if (!dl.active.size) win.setProgressBar(-1);
+  else if (tot) win.setProgressBar(Math.min(1, rec / tot));
+  else win.setProgressBar(2, { mode: unknown ? 'indeterminate' : 'normal' });
+}
+// While an episode plays or downloads are running, the computer must not go to sleep (the screen may still turn off).
+// playing is reported by the UI (app:playing).
+let playing = false, blockerId = null;
+function keepAwake() {
+  const need = playing || dl.active.size > 0;
+  if (need && blockerId === null) blockerId = powerSaveBlocker.start('prevent-app-suspension');
+  else if (!need && blockerId !== null) { powerSaveBlocker.stop(blockerId); blockerId = null; }
+}
+
 // dl.active: running/waiting downloads (episode id -> state + AbortController for cancelling)
 // Files are stored in a sub folder per podcast: <download folder>/<podcast name>/<episode id>.<extension>
 const dl = {
@@ -561,6 +595,7 @@ const dl = {
     send('dl:state', { id, state: 'queued' });
     dataChanged(); // lets the Downloads view (which lists running downloads too) pick the new entry up
     this.limit(() => this.run(id, ep.audio_url, st, ep.show_title)).catch(() => {});
+    showDlProgress(); keepAwake();
   },
   // Runs a download: streams the file through a counting stage (progress messages at most every 250 ms) into a .part file
   // and renames it when done. The file goes into the podcast's own sub folder (see folderName). On error/cancel the partial file is deleted.
@@ -589,7 +624,7 @@ const dl = {
         transform: (chunk, _e, cb) => {
           st.received += chunk.length;
           const t = Date.now();
-          if (t - last > 250) { last = t; send('dl:progress', { id, received: st.received, total: st.total }); }
+          if (t - last > 250) { last = t; send('dl:progress', { id, received: st.received, total: st.total }); showDlProgress(); }
           cb(null, chunk);
         },
       });
@@ -606,6 +641,7 @@ const dl = {
   // Cleans up after a download ends, sets the state in the database and informs the UI
   finish(id, result, error) {
     this.active.delete(id);
+    showDlProgress(); keepAwake();
     if (result !== 'done') db.prepare('UPDATE episodes SET dl_state=NULL WHERE id=?').run(id);
     send('dl:state', { id, state: result === 'done' ? 'done' : result === 'error' ? 'error' : null, error });
     dataChanged();
@@ -748,6 +784,35 @@ async function directorySearch(term, countryCode, fields) {
     }
   }
   return out;
+}
+
+// true once the program quits (macOS: from then on closing the window really closes it)
+let quitting = false;
+
+/* ---------- Playback controls outside the window ---------- */
+// macOS: Dock menu (right click on the Dock icon) with play/pause and skipping. Windows: buttons in the thumbnail preview of the taskbar
+// button (skip back, play/pause, skip forward). Both send the same commands as the menu ('menu:cmd'). The icons of the taskbar buttons
+// are drawn by the UI (it already has them as vector graphics) and arrive as PNG data URLs with app:controls.
+let controls = { icons: null, playing: false, hasEpisode: false };
+function updateControls(update) {
+  controls = { ...controls, ...update };
+  const L = menuState.labels;
+  if (process.platform === 'darwin' && app.dock) {
+    app.dock.setMenu(Menu.buildFromTemplate([
+      { label: L.playPause, enabled: controls.hasEpisode, click: () => send('menu:cmd', 'playPause') },
+      { label: L.back, enabled: controls.hasEpisode, click: () => send('menu:cmd', 'back') },
+      { label: L.fwd, enabled: controls.hasEpisode, click: () => send('menu:cmd', 'fwd') },
+    ]));
+  }
+  if (process.platform === 'win32' && win && !win.isDestroyed() && controls.icons) {
+    const img = (k) => nativeImage.createFromDataURL(controls.icons[k]);
+    const flags = controls.hasEpisode ? [] : ['disabled'];
+    win.setThumbarButtons([
+      { tooltip: L.back, icon: img('back'), flags, click: () => send('menu:cmd', 'back') },
+      { tooltip: L.playPause, icon: img(controls.playing ? 'pause' : 'play'), flags, click: () => send('menu:cmd', 'playPause') },
+      { tooltip: L.fwd, icon: img('fwd'), flags, click: () => send('menu:cmd', 'fwd') },
+    ]);
+  }
 }
 
 /* ---------- macOS menu bar ---------- */
@@ -1183,12 +1248,32 @@ function registerIpc() {
     return rows.length;
   });
   // Set the window title (shows 'Podcast - Episode' during playback)
+  // Saves a feed that could not be read (see rememberUnreadable) to a file chosen by the user. Returns 'saved', 'cancelled' or 'none'.
+  ipcMain.handle('feed:saveDebug', async (_e, url, title) => {
+    const text = unreadable.get(String(url || '').trim());
+    if (text === undefined) return 'none';
+    const r = await dialog.showSaveDialog(win, { title: String(title || ''), defaultPath: path.join(app.getPath('downloads'), 'podiverse-feed.xml'), filters: [{ name: 'XML', extensions: ['xml'] }] });
+    if (r.canceled || !r.filePath) return 'cancelled';
+    await fs.promises.writeFile(r.filePath, text, 'utf8');
+    return 'saved';
+  });
   // Texts and switches of the macOS menu (see buildMacMenu); only strings are taken over
+  // (the texts are kept on every system: the Dock menu and the taskbar buttons use them too)
   ipcMain.handle('menu:labels', (_e, d) => {
-    if (!MAC_MENU || !d || typeof d !== 'object') return;
+    if (!d || typeof d !== 'object') return;
     const labels = {};
     for (const k of Object.keys(MENU_EN)) if (typeof (d.labels || {})[k] === 'string') labels[k] = d.labels[k].slice(0, 100);
-    buildMacMenu({ labels, discoverOn: d.discoverOn !== false, stats: d.stats !== false });
+    const update = { labels, discoverOn: d.discoverOn !== false, stats: d.stats !== false };
+    if (MAC_MENU) buildMacMenu(update); else menuState = { ...menuState, ...update, labels: { ...MENU_EN, ...labels } };
+    updateControls({});
+  });
+  // Playback state from the UI: keeps the computer awake while playing (see keepAwake) and updates Dock menu / taskbar buttons.
+  // icons (once): PNG data URLs { back, play, pause, fwd } for the taskbar buttons (Windows).
+  ipcMain.handle('app:playing', (_e, d) => {
+    if (!d || typeof d !== 'object') return;
+    playing = !!d.playing; keepAwake();
+    const icons = d.icons && typeof d.icons === 'object' ? Object.fromEntries(['back', 'play', 'pause', 'fwd'].filter((k) => /^data:image\/png;base64,/.test(d.icons[k] || '')).map((k) => [k, d.icons[k]])) : null;
+    updateControls({ playing, hasEpisode: !!d.hasEpisode, ...(icons && Object.keys(icons).length === 4 ? { icons } : {}) });
   });
   ipcMain.handle('title:set', (_e, s) => { if (win && !win.isDestroyed()) win.setTitle(String(s || 'Podiverse').slice(0, 300)); });
   // Read/change settings. After a change the color scheme and download parallelism are applied immediately.
@@ -1220,6 +1305,8 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, autoplayPolicy: 'no-user-gesture-required' },
   });
   win.once('ready-to-show', () => win.show());
+  // macOS: closing the window only hides it - playback goes on (like Music or Podcasts); the Dock icon or Cmd+Q bring it back / quit
+  win.on('close', (e) => { if (process.platform === 'darwin' && !quitting) { e.preventDefault(); win.hide(); } });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
@@ -1292,10 +1379,10 @@ app.whenReady().then(async () => {
 });
 
 // Second program start: restore and focus the existing window
-app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
 // All windows closed: quit on Windows/Linux, keep running on macOS (convention)
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 // macOS: click on the dock icon without a window -> new window
-app.on('activate', () => { if (!win && db) createWindow(); });
+app.on('activate', () => { if (win) win.show(); else if (db) createWindow(); });
 // On quit: close the database cleanly (and set it to null first so that no late requests access it)
-app.on('before-quit', () => { const d = db; db = null; try { d && d.close(); } catch {} });
+app.on('before-quit', () => { quitting = true; const d = db; db = null; try { d && d.close(); } catch {} });

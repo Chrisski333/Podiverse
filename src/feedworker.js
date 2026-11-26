@@ -65,8 +65,8 @@ function parseDuration(v) {
 //                       episode is lost. Applied to every feed; it only touches elements that contain raw markup, well-formed feeds stay unchanged.
 //   repairXml()         used only when the feed cannot be parsed: removes invisible control characters, everything before the first '<'
 //                       (BOM, PHP warnings) and after the closing </rss> / </opml>, completes an XML declaration without '?>', closes
-//                       unclosed CDATA sections and turns every '<?' that is not a complete processing instruction in front of the root
-//                       element (<?xml ...?>, <?xml-stylesheet ...?>) into text, as well as '<!' that starts neither a comment, CDATA nor DOCTYPE;
+//                       unclosed CDATA sections and turns every '<?' except the XML declaration at the start into text (also stylesheet
+//                       lines like <?xml-stylesheet ...?>), as well as '<!' that starts neither a comment, CDATA nor DOCTYPE;
 //                       the XML declaration is replaced by a clean one (the text has already been decoded, see decodeFeed in main.js),
 //                       attributes with missing or unbalanced quotes are rebuilt (see fixAttrs), and a cut-off feed is closed after its
 //                       last complete episode. '<' that cannot start a tag becomes text. Finally balanceTags() drops stray closing tags
@@ -132,17 +132,17 @@ function repairXml(xml) {
     out += s.slice(pos, cut) + ']]>'; pos = cut;
   }
   s = out;
-  // '<?' and '<!' outside CDATA and comments. A processing instruction is only kept in front of the root element (the prolog) and only if
-  // it is complete; everything else becomes text. (The parser skips quoted text while looking for '?>', so a stray '<?' followed by an
-  // apostrophe - "<? don't" - can run past the end of the feed; that is why '<?' inside the document is always turned into text.)
-  const root = (() => { const m = /<[A-Za-z_]/.exec(s.replace(/<!--[\s\S]*?-->/g, (c) => ' '.repeat(c.length))); return m ? m.index : s.length; })();
+  // '<?' and '<!' outside CDATA and comments. Only the XML declaration at the very start (replaced by a clean one above) stays a
+  // processing instruction; every other '<?' becomes text - also stylesheet lines such as <?xml-stylesheet href="s.xsl type="text/xsl"?>
+  // in front of the root element, which a podcast app does not need. (The parser skips quoted text while looking for '?>', so a '<?'
+  // with unbalanced quotes or a stray '<?' followed by an apostrophe - "<? don't" - runs past the end of the feed: 'Pi Tag is not closed'.)
   let offset = 0;
   return s.split(/(<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->)/).map((part, i) => {
     const base = offset; offset += part.length;
     if (i % 2) return part;
     return part.replace(/<([?!])/g, (m, c, at) => {
       if (c === '!') return /^<!DOCTYPE/i.test(part.slice(at, at + 9)) ? m : '&lt;!';
-      return base + at < root && PI_RE.test(part.slice(at)) ? m : '&lt;?';
+      return base + at === 0 && PI_RE.test(part.slice(at)) ? m : '&lt;?';
     // '<' that cannot start a tag ('a < b', "<'link>", '</ ') becomes text as well
     }).replace(/<(?![A-Za-z_\/!?]|&lt;)|<\/(?![A-Za-z_])/g, (m) => '&lt;' + m.slice(1))
     // Then the attributes of start tags are rebuilt: values without quotes (url=https://x/a.mp3), with a missing closing quote

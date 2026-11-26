@@ -960,6 +960,7 @@ function skipSvg(back, n) {
 // Adjust label and tooltip of the skip buttons to the setting
 function updateSkipUI() {
   updateMenu(); // the menu names the skip distances too
+  if (controlIcons) reportPlaying(true); // and the taskbar buttons show them
   el.back.innerHTML = skipSvg(true, SET.skipBack); el.back.title = t('p.back', { n: SET.skipBack });
   el.fwd.innerHTML = skipSvg(false, SET.skipFwd); el.fwd.title = t('p.fwd', { n: SET.skipFwd });
 }
@@ -1000,6 +1001,7 @@ async function playEpisode(id, { autostart = true } = {}) {
   try { localStorage.setItem('lastEp', String(id)); } catch {}
   if (state.queueIds.has(id)) { queueRemove(id, true); }
   updateNowPlaying();
+  reportPlaying();
   setStageMode(e.is_video ? 'big' : 'off');
   [el.back, el.fwd, el.play].forEach((b) => b.removeAttribute('disabled'));
   if (e.is_video) el.video.removeAttribute('disabled'); else el.video.setAttribute('disabled', '');
@@ -1089,8 +1091,8 @@ function paintTime() {
 media.addEventListener('timeupdate', () => {
   if (!media.paused && SET.stats !== false) { const n = performance.now(); if (listenTick && n - listenTick < 3000) listenAcc += (n - listenTick) / 1000; listenTick = n; if (listenAcc >= 15) flushListen(); } if (media.currentTime > 0) state.lastTime = media.currentTime; paintTime(); saveProgress(false); });
 media.addEventListener('durationchange', paintTime);
-media.addEventListener('play', () => { listenTick = 0; setIcon(el.play, 'pause', 28); if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing'; refreshRows(); });
-media.addEventListener('pause', () => { listenTick = 0; flushListen(); setIcon(el.play, 'play', 28); saveProgress(true); autoDeleteIfPlayed(); if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused'; refreshRows(); });
+media.addEventListener('play', () => { reportPlaying(); listenTick = 0; setIcon(el.play, 'pause', 28); if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing'; refreshRows(); });
+media.addEventListener('pause', () => { reportPlaying(); listenTick = 0; flushListen(); setIcon(el.play, 'play', 28); saveProgress(true); autoDeleteIfPlayed(); if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused'; refreshRows(); });
 // Error (e.g. connection loss): remember that the source has to be reloaded and inform the user; pressing Play resumes
 media.addEventListener('error', () => {
   if (!state.ep) return;
@@ -1165,6 +1167,7 @@ if ('mediaSession' in navigator) {
 // Keyboard shortcuts: space = play/pause, left/right arrow = skip back/forward (not in input fields and sliders)
 document.addEventListener('keydown', (e) => {
   if (/INPUT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.type !== 'range' && document.activeElement.type !== 'checkbox') return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return; // with modifier keys these are shortcuts (see menuCommand)
   if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
   else if (e.code === 'ArrowLeft' && !e.target.matches('input[type=range]')) seekBy(-SET.skipBack);
   else if (e.code === 'ArrowRight' && !e.target.matches('input[type=range]')) seekBy(SET.skipFwd);
@@ -1452,7 +1455,7 @@ searchOptsBtn.onclick = () => {
 
 /* ================= Add a feed ================= */
 // Window for subscribing to a podcast by the address of its feed (works with and without 'Discover'). Duplicates are recognised by the
-// main process; then the existing show is opened.
+// main process; then the existing show is opened. If the feed arrives but cannot be read, a link saves it to a file for analysis.
 function openAddFeed() {
   closeOverlay();
   const inp = h('input', { class: 'inp', type: 'url', placeholder: 'https://…', spellcheck: 'false', autocomplete: 'off' });
@@ -1467,7 +1470,15 @@ function openAddFeed() {
       closeOverlay(); await loadShows(); updateBadges();
       toast(r.duplicate ? t('dupe.added', { t: r.title }) : t('disc.added', { t: r.title || url }));
       go({ name: 'show', id: r.showId });
-    } catch (e) { goBtn.disabled = false; err.textContent = t('disc.feedErr', { e: errText(e) }); }
+    } catch (e) {
+      goBtn.disabled = false;
+      err.replaceChildren(t('disc.feedErr', { e: errText(e) }));
+      // The feed arrived but could not be read: offer to save it for an analysis of the defect
+      if (!/^(HTTP \d|net::|Timeout|Invalid feed URL)/.test(errText(e))) err.append(' ', h('button', { class: 'link-btn', onclick: async () => {
+        const r = await api.feed.saveDebug(url, t('feed.saveDebug'));
+        if (r === 'saved') toast(t('feed.savedDebug'));
+      } }, t('feed.saveDebug')));
+    }
   };
   goBtn.onclick = submit;
   inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
@@ -1591,8 +1602,9 @@ function updateMenu() {
   for (const v of ['home', 'discover', 'shows', 'latest', 'queue', 'saved', 'downloads']) labels[v] = t('nav.' + v);
   api.setMenu({ labels, discoverOn: SET.discoverOn !== false, stats: SET.stats !== false });
 }
-// Commands of the menu: they do the same as the matching buttons and keys
-api.on('menu:cmd', (c) => {
+// Commands of the menu, the Dock menu (macOS), the taskbar buttons (Windows) and the keyboard shortcuts: they do the same as the
+// matching buttons
+function menuCommand(c) {
   if (c.startsWith('nav:')) { closeOverlay(); go({ name: c.slice(4) }); return; }
   const run = {
     settings: openSettings, addFeed: openAddFeed, import: startImport, export: openExportDialog, refresh: () => api.shows.refresh(null),
@@ -1600,7 +1612,42 @@ api.on('menu:cmd', (c) => {
     playPause: togglePlay, back: () => seekBy(-SET.skipBack), fwd: () => seekBy(SET.skipFwd),
   }[c];
   if (run) run();
+}
+api.on('menu:cmd', menuCommand);
+// Windows and Linux have no menu bar: the shortcuts of the macOS menu work there with Ctrl - Ctrl+F search, Ctrl+, settings,
+// Ctrl+N add feed, Ctrl+R or F5 refresh all, Ctrl+1...7 the views (as in the menu, without 'Discover' if it is switched off),
+// Ctrl+Left/Right skip (not inside text fields, where these keys move the cursor by words)
+if (api.platform !== 'darwin') document.addEventListener('keydown', (e) => {
+  if (e.key === 'F5' && !e.ctrlKey && !e.altKey) { e.preventDefault(); menuCommand('refresh'); return; }
+  if (!e.ctrlKey || e.altKey || e.metaKey) return;
+  const inText = /INPUT|TEXTAREA/.test(document.activeElement.tagName) && !['range', 'checkbox'].includes(document.activeElement.type);
+  const views = NAV.filter((n) => n.id && (n.id !== 'discover' || SET.discoverOn !== false)).map((n) => n.id);
+  const k = e.key.toLowerCase();
+  let c = { f: 'search', ',': 'settings', n: 'addFeed', r: 'refresh' }[k];
+  if (!c && /^[1-9]$/.test(k) && views[+k - 1]) c = 'nav:' + views[+k - 1];
+  if (!c && !inText && e.key === 'ArrowLeft') c = 'back';
+  if (!c && !inText && e.key === 'ArrowRight') c = 'fwd';
+  if (c) { e.preventDefault(); menuCommand(c); }
 });
+
+// Reports the playback state to the main process: it keeps the computer awake while playing and updates the Dock menu (macOS) and the
+// buttons in the taskbar preview (Windows). The first report also carries the icons of these buttons: the vector icons of the player,
+// drawn white on 32 x 32 pixels and sent as PNG.
+let controlIcons = null;
+async function drawControlIcons() {
+  const draw = (svg) => new Promise((res) => {
+    const img = new Image();
+    img.onload = () => { const c = document.createElement('canvas'); c.width = c.height = 32; c.getContext('2d').drawImage(img, 0, 0, 32, 32); res(c.toDataURL('image/png')); };
+    img.onerror = () => res(null);
+    img.src = 'data:image/svg+xml,' + encodeURIComponent(svg.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" color="#fff" '));
+  });
+  const [back, play, pause, fwd] = await Promise.all([skipSvg(true, SET.skipBack), icon('play', 32), icon('pause', 32), skipSvg(false, SET.skipFwd)].map(draw));
+  return back && play && pause && fwd ? { back, play, pause, fwd } : null;
+}
+async function reportPlaying(newIcons) {
+  if (newIcons || !controlIcons) controlIcons = (await drawControlIcons()) || controlIcons;
+  api.setPlaying({ playing: !!state.ep && !media.paused, hasEpisode: !!state.ep, icons: controlIcons });
+}
 
 // Settings: SET mirrors the settings from the main process (settings.json); saveSetting() stores changes there
 /* ================= Settings ================= */
