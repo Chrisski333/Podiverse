@@ -382,3 +382,6 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 .ro.err { min-height: 20px; color: var(--fg2); font-size: 13px; }
 /* Reason why a podcast of an OPML file could not be loaded (after its name) */
 .faillist .why { color: var(--fg2); }
+/* Sub heading inside a tab of the settings window (e.g. 'Notifications') */
+.set-h { font-weight: 600; margin: 16px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
+.set-h + .set-check { border-top: 0; }

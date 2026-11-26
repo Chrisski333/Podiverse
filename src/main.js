@@ -64,9 +64,10 @@ const LATEST_RANGES = { refresh: -1, '24h': 864e5, '48h': 2 * 864e5, '7d': 7 * 8
 const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
 // Default values of all settings. accent = button color: until the user picks a color (accentChosen) the default 'teal' applies.
 // autoDeleteDl = delete a downloaded episode after it has been played to the end, discoverOn = the 'Discover' view (search in the Apple directory and charts) is available.
+// notifyNew / notifyDl / notifyNext = notifications of new episodes, finished downloads and the next episode of the queue,
 // confirmUnsub = ask before unsubscribing from a podcast, latestRange = period of the 'Latest episodes' view (see LATEST_RANGES), lastRefresh = time of the last full update (used for the interval),
 // prevRefresh = time of the full update before it (start of the period 'since the last update')
-const DEFAULTS = { dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
+const DEFAULTS = { notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
 // Current settings in memory (saved to settings.json on every change)
 let settings = { ...DEFAULTS };
 // Path of the settings file inside the data folder
@@ -93,6 +94,7 @@ function setSettings(p, save = true) {
   if (typeof p.discoverOn === 'boolean') settings.discoverOn = p.discoverOn;
   if (p.latestRange in LATEST_RANGES) settings.latestRange = p.latestRange;
   if (typeof p.confirmUnsub === 'boolean') settings.confirmUnsub = p.confirmUnsub;
+  for (const k of ['notifyNew', 'notifyDl', 'notifyNext']) if (typeof p[k] === 'boolean') settings[k] = p[k];
   if (Number.isFinite(p.lastRefresh)) settings.lastRefresh = p.lastRefresh;
   if (Number.isFinite(p.prevRefresh)) settings.prevRefresh = p.prevRefresh;
   if (save) { try { fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch { /* the settings cannot be saved (e.g. read-only folder): keep working with the values in memory */ } }
@@ -111,6 +113,7 @@ function applyTheme() {
 }
 // Settings that are passed on to the UI (including the system languages for automatic language detection, and the program version)
 const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'teal', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn, latestRange: settings.latestRange, confirmUnsub: settings.confirmUnsub,
+  notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext,
   systemLangs: [...app.getPreferredSystemLanguages(), app.getLocale()], version: app.getVersion() });
 // Start time of the program (for the delayed catch-up update)
 const STARTED = Date.now();
@@ -249,6 +252,7 @@ function startUpdater() {
     if (m.id) { const j = upJobs.get(m.id); upJobs.delete(m.id); if (j) { if (m.error !== undefined) j.reject(new Error(m.error)); else j.resolve(m.result); } return; }
     if (m.event === 'progress' && upProgress) upProgress(m);
     else if (m.event === 'autoDownload') m.ids.forEach((id) => dl.start(id));
+    else if (m.event === 'newEpisodes') queueNewEpisodes(m);
     else if (m.event === 'unreadable') rememberUnreadable(m.url, m.text);
   });
   updater.on('exit', () => {
@@ -267,6 +271,19 @@ function updaterCall(type, args) {
   });
 }
 let upProgress = null; // receives the progress messages of the running full update
+// New episodes for the notification (event 'newEpisodes' of the update process): collected and passed on to the UI as one message
+// ('notify:new' - the UI shows the notification in its language) at the end of a full update, or 3 seconds after the last one otherwise
+let newEps = [], newEpsTimer = null;
+function queueNewEpisodes(m) {
+  newEps.push({ show: m.show, eps: m.eps });
+  clearTimeout(newEpsTimer);
+  newEpsTimer = setTimeout(flushNewEpisodes, refreshing ? 600e3 : 3000);
+}
+function flushNewEpisodes() {
+  clearTimeout(newEpsTimer);
+  if (newEps.length && settings.notifyNew) send('notify:new', newEps);
+  newEps = [];
+}
 // Loads a feed and stores it (opts.subscribe = also subscribe; duplicates are checked first). Without subscribe only a preview show is created.
 const loadFeed = (url, opts = {}) => updaterCall('load', { url: String(url || ''), opts });
 // Updates a single show (force: not conditional, also an unchanged feed is read)
@@ -293,6 +310,7 @@ async function refreshAll(force = false, { startup = false } = {}) {
   try { await updaterCall('refreshAll', { ids, force: !!force }); } catch { /* the update process stopped: the next update starts it again */ }
   upProgress = null;
   refreshing = false;
+  flushNewEpisodes();
   send('refresh:state', { running: false, done: ids.length, total: ids.length });
   dataChanged();
 }
@@ -890,7 +908,7 @@ function registerIpc() {
     return { id: s.id, title: s.title, author: s.author || '', description: s.description || '', copyright: s.copyright || '', feed_url: s.feed_url, image_url: s.image_url,
       language: s.language || '', cats: catsOf(s), auto_download: s.auto_download, added_at: s.added_at, last_refresh: s.last_refresh, edited: Object.keys(parseEdits(s.user_edits)).length > 0, ep_count: c.n, unplayed: c.u || 0, latest: c.latest || 0,
       // update state: last successful update (last_refresh), failed attempts since then, last error and whether the show is permanently unreachable
-      subscribed: s.subscribed, fail_count: s.fail_count, first_fail: s.first_fail, last_error: s.last_error || '', dead: isDead(s) };
+      subscribed: s.subscribed, notify: s.notify, fail_count: s.fail_count, first_fail: s.first_fail, last_error: s.last_error || '', dead: isDead(s) };
   });
   // Discard manual changes: reload the feed and take over its values (if that fails, nothing is changed)
   handle('shows:resetInfo', async (id) => { const r = await updaterCall('reset', { show: id }); dataChanged(); return r; });
@@ -914,6 +932,7 @@ function registerIpc() {
       set.cats = JSON.stringify(cats);
     }
     if (typeof p.auto_download === 'boolean') set.auto_download = p.auto_download ? 1 : 0;
+    if (typeof p.notify === 'boolean') set.notify = p.notify ? 1 : 0;
     set.user_edits = JSON.stringify(ed);
     const cols = Object.keys(set);
     run(`UPDATE shows SET ${cols.map((c) => c + '=?').join(', ')} WHERE id=?`, ...cols.map((c) => set[c]), id);
@@ -1128,6 +1147,8 @@ function registerIpc() {
     const icons = d.icons && typeof d.icons === 'object' ? Object.fromEntries(['back', 'play', 'pause', 'fwd'].filter((k) => /^data:image\/png;base64,/.test(d.icons[k] || '')).map((k) => [k, d.icons[k]])) : null;
     updateControls({ playing, hasEpisode: !!d.hasEpisode, ...(icons && Object.keys(icons).length === 4 ? { icons } : {}) });
   });
+  // Brings the window to the front (click on a notification)
+  ipcMain.handle('app:show', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
   ipcMain.handle('title:set', (_e, s) => { if (win && !win.isDestroyed()) win.setTitle(String(s || 'Podiverse').slice(0, 300)); });
   // Read/change settings. After a change the color scheme and download parallelism are applied immediately.
   ipcMain.handle('settings:get', () => publicSettings());

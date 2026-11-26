@@ -65,6 +65,9 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   no podcast feed) or over 30 days with any errors; it is then skipped at startup, tried at most once a day, and its info window offers
   "Try again" and "Search the directory for a new address". Feeds that moved for good (redirect 301/308 or `<itunes:new-feed-url>`) are
   followed and their new address is stored
+- **Notifications** (system notifications, each kind can be switched off in the settings, tab "Other"): new episodes after an update
+  (collected into one notification; a podcast can be excluded in its info window; only episodes of the last 7 days), finished downloads
+  and the start of the next episode from "Up next" (both only while Podiverse is in the background). A click opens the matching place
 - **Unsubscribe**: also from the info window (bottom left); the app asks first (with "Don't ask again"; can be switched in the settings)
 - **Library**: shows, latest episodes, up next (queue), saved, downloaded. "Latest episodes" shows the episodes published within the period chosen in the
   settings (since the last update, 24 h, 48 h, 7 days (default), 14 days, last month, unlimited); "since the last update" means published after the

@@ -1165,7 +1165,12 @@ media.addEventListener('ended', async () => {
   autoDeleteIfPlayed();
   if (state.sleep === 'end') { setSleep(null); return; }
   const next = await api.queue.pop();
-  if (next) { state.queueIds.delete(next); state.ep = null; playEpisode(next); } else { setIcon(el.play, 'play', 28); }
+  if (next) {
+    state.queueIds.delete(next); state.ep = null;
+    await playEpisode(next);
+    // Notification 'next episode' (only while Podiverse is not in the foreground)
+    if (SET.notifyNext !== false && !document.hasFocus() && state.ep) notify(t('notify.next'), `${state.ep.title} – ${state.ep.show_title}`);
+  } else { setIcon(el.play, 'play', 28); }
 });
 // Controls: play, skip buttons, progress slider, volume
 el.play.onclick = togglePlay;
@@ -1256,10 +1261,45 @@ api.on('data:changed', () => {
     else if (r === 'show') state.lists.forEach((l) => { l.source.ver++; l.source.pages.clear(); l.source.pending.clear(); l.source.init().then(() => l.layout()); });
   }, 300);
 });
+/* ================= Notifications ================= */
+// System notifications (in the language of the UI) - each kind can be switched off in the settings (tab 'Other'):
+//   new episodes      after an update (collected by the main process, 'notify:new'); a show can be excluded in its info window
+//   download finished only while Podiverse is not in the foreground (otherwise the toast in the window shows it); several are collected
+//   next episode      when the queue starts the next episode, only while Podiverse is not in the foreground
+// A click brings the window to the front and opens the matching place.
+function notify(title, body, onClick) {
+  try {
+    const n = new Notification(title, { body });
+    n.onclick = () => { api.showWindow(); if (onClick) onClick(); };
+  } catch { /* notifications are not available on this system */ }
+}
+// Names of shows as a short list: 'A, B and 3 more'
+const showList = (names) => (names.length <= 2 ? names.join(', ') : names.slice(0, 2).join(', ') + t('notify.andMore', { n: names.length - 2 }));
+api.on('notify:new', (list) => {
+  if (SET.notifyNew === false || !list.length) return;
+  const total = list.reduce((n, x) => n + x.eps.length, 0);
+  if (list.length === 1) {
+    const { show, eps } = list[0];
+    notify(show.title, eps.length === 1 ? eps[0].title : t('notify.newEps', { n: eps.length }), () => {
+      go({ name: 'show', id: show.id });
+      if (eps.length === 1) openEpisode(eps[0].id);
+    });
+  } else notify(t('notify.newEps', { n: total }), showList(list.map((x) => x.show.title)), () => go({ name: 'latest' }));
+});
+let dlDoneIds = [], dlDoneTimer = null;
+async function notifyDownloads() {
+  const ids = dlDoneIds; dlDoneIds = [];
+  if (ids.length === 1) {
+    const e = await api.eps.get(ids[0]);
+    if (e) notify(t('notify.dlDone'), `${e.title} – ${e.show_title}`, () => go({ name: 'downloads' }));
+  } else if (ids.length) notify(t('notify.dlDoneMany', { n: ids.length }), '', () => go({ name: 'downloads' }));
+}
+
 // Download state of an episode has changed (waiting / downloading / done / error)
 api.on('dl:state', (d) => {
   if (d.state && d.state !== 'done') state.dl.set(d.id, { ...state.dl.get(d.id), ...d }); else state.dl.delete(d.id);
   patchEpisode(d.id, { dl_state: d.state === 'done' ? 'done' : d.state });
+  if (d.state === 'done' && SET.notifyDl !== false && !document.hasFocus()) { dlDoneIds.push(d.id); clearTimeout(dlDoneTimer); dlDoneTimer = setTimeout(notifyDownloads, 2000); }
   if (d.state === 'done') toast(t('toast.dlDone'));
   if (d.state === 'error') toast(t('toast.dlFail'));
 });
@@ -1567,11 +1607,12 @@ async function openShowInfo(id) {
   const codes = [...new Set([...LANG_CODES, ...(i.language ? [i.language] : [])])].map((c) => [c, langName(c)]).sort((a, b) => a[1].localeCompare(b[1], LOC));
   const lang = h('select', { class: 'sel inp' }, [h('option', { value: '' }, t('info.langNone')), ...codes.map(([c, n]) => h('option', { value: c, ...(c === i.language ? { selected: '' } : {}) }, n))]);
   const auto = h('input', { type: 'checkbox', ...(i.auto_download ? { checked: '' } : {}) });
+  const notif = h('input', { type: 'checkbox', ...(i.notify ? { checked: '' } : {}) });
   const fld = (label, ctl) => h('div', { class: 'fld' }, h('label', null, label), ctl);
   const ro = (label, text) => fld(label, h('div', { class: 'ro' }, text));
   // Save: sends the input to the main process and updates the display
   const save = async () => {
-    await api.shows.update(i.id, { title: name.value, author: pub.value, description: desc.value, copyright: copy.value, cats: cats.value.split(','), language: lang.value, auto_download: auto.checked });
+    await api.shows.update(i.id, { title: name.value, author: pub.value, description: desc.value, copyright: copy.value, cats: cats.value.split(','), language: lang.value, auto_download: auto.checked, notify: notif.checked });
     closeOverlay(); await loadShows(); updateBadges(); toast(t('info.saved'));
     if (state.route && ['shows', 'show'].includes(state.route.name)) rerender();
   };
@@ -1595,6 +1636,7 @@ async function openShowInfo(id) {
         } }, ic('refresh', 14), t('info.retry')),
         SET.discoverOn !== false ? h('button', { class: 'btn sec sm', onclick: () => { closeOverlay(); go({ name: 'discover', q: i.title }); } }, ic('search', 14), t('info.findNew')) : null)) : null,
     h('label', { class: 'set-check' }, auto, t('info.auto')),
+    i.subscribed ? h('label', { class: 'set-check' }, notif, t('info.notify')) : null,
     h('div', { class: 'btns end' },
       // left: unsubscribe and (if there are manual changes) reset; right: cancel and save
       h('div', { class: 'btns-left' },
@@ -1732,7 +1774,7 @@ async function saveSetting(patch) { SET = { ...SET, ...(await api.settings.set(p
 //   Interface: language, appearance (system/light/dark), button color
 //   Podcasts:  update interval, period of 'Latest episodes', update at startup, ask before unsubscribing, 'Discover' on/off, the podcasts hidden from 'Discover' (reset button, only while 'Discover' is on and there are any)
 //   Downloads: download folder and parallelism, delete downloads after playing
-//   Other:     skip distances, statistics
+//   Other:     skip distances, statistics, notifications
 // Open tab of the settings window ('ui' = interface, 'pod' = podcasts, 'dl' = downloads, 'misc' = other)
 let settingsTab = 'ui';
 async function openSettings() {
@@ -1787,11 +1829,15 @@ async function openSettings() {
         SET.downloadDir ? h('button', { class: 'btn sec sm', onclick: async () => { await saveSetting({ downloadDir: '' }); openSettings(); } }, t('flt.reset')) : null)),
       row(t('set.dlPar'), sel(SET.dlParallel, [1, 2, 3, 4, 5].map((n) => [n, String(n)]), (v) => saveSetting({ dlParallel: +v }))),
       h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.autoDeleteDl ? { checked: '' } : {}), onchange: (ev) => saveSetting({ autoDeleteDl: ev.target.checked }) }), t('set.autoDelete'))),
-    // Tab 'Other': skip distances and statistics
+    // Tab 'Other': skip distances, statistics and notifications
     panel('misc',
       row(t('set.skipBack'), sel(SET.skipBack, SKIP_OPTS.map((n) => [n, t('set.sec', { n })]), async (v) => { await saveSetting({ skipBack: +v }); updateSkipUI(); })),
       row(t('set.skipFwd'), sel(SET.skipFwd, SKIP_OPTS.map((n) => [n, t('set.sec', { n })]), async (v) => { await saveSetting({ skipFwd: +v }); updateSkipUI(); })),
-      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.stats !== false ? { checked: '' } : {}), onchange: async (ev) => { await saveSetting({ stats: ev.target.checked }); applyStatsUI(); } }), t('set.stats'))),
+      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.stats !== false ? { checked: '' } : {}), onchange: async (ev) => { await saveSetting({ stats: ev.target.checked }); applyStatsUI(); } }), t('set.stats')),
+      // Notifications (see the section 'Notifications')
+      h('div', { class: 'set-h' }, t('set.notify')),
+      ...[['notifyNew', 'set.notifyNew'], ['notifyDl', 'set.notifyDl'], ['notifyNext', 'set.notifyNext']].map(([k, key]) =>
+        h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET[k] !== false ? { checked: '' } : {}), onchange: (ev) => saveSetting({ [k]: ev.target.checked }) }), t(key)))),
     h('div', { class: 'set-ver' }, 'Podiverse ' + (SET.version || '')));
   overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
 }

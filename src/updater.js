@@ -12,7 +12,8 @@
 //   { type: 'load', id, url, opts }                     load a feed and store it (opts.subscribe) -> result of loadFeed
 //   { type: 'reset', id, show }                         discard manual changes of a show and take the feed values again
 // Answers: { id, result } or { id, error }. Events in between: { event: 'progress', done, total } (refreshAll),
-// { event: 'autoDownload', ids } (new episodes of shows with automatic downloads), { event: 'unreadable', url, text } (see loadFeed).
+// { event: 'autoDownload', ids } (new episodes of shows with automatic downloads), { event: 'newEpisodes', show, eps } (for the
+// notification, see refresh), { event: 'unreadable', url, text } (see loadFeed).
 const DB = require('./db');
 const Feeds = require('./feeds');
 const { readFeedText } = require('./feedparse');
@@ -28,11 +29,22 @@ function limiter(max) {
 }
 const feedLimit = limiter(6);
 
-// Updates one show and reports new episodes of shows with automatic downloads to the main process
+// Updates one show and reports to the main process: new episodes of shows with automatic downloads ('autoDownload') and new episodes
+// for the notification ('newEpisodes': only subscribed shows with notifications on, and only episodes published in the last 7 days -
+// so that a podcast that republishes its archive or moves to a new address does not flood the notifications)
 async function refresh(id, force) {
   const r = await F.refreshShow(id, force);
-  if (r.autoDownload && r.newIds && r.newIds.length) post({ event: 'autoDownload', ids: r.newIds.slice(0, 3) });
-  return { newIds: r.newIds || [], autoDownload: !!r.autoDownload };
+  const ids = r.newIds || [];
+  if (r.autoDownload && ids.length) post({ event: 'autoDownload', ids: ids.slice(0, 3) });
+  if (ids.length) {
+    const show = db.prepare('SELECT id, title, subscribed, notify FROM shows WHERE id=?').get(id);
+    if (show && show.subscribed && show.notify) {
+      const eps = db.prepare(`SELECT id, title FROM episodes WHERE id IN (${ids.map(() => '?').join(',')}) AND pub_date >= ? ORDER BY pub_date DESC`)
+        .all(...ids, Date.now() - 7 * 864e5);
+      if (eps.length) post({ event: 'newEpisodes', show: { id: show.id, title: show.title }, eps });
+    }
+  }
+  return { newIds: ids, autoDownload: !!r.autoDownload };
 }
 
 const jobs = {
