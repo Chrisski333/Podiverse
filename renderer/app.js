@@ -1880,7 +1880,7 @@ async function saveSetting(patch) { SET = { ...SET, ...(await api.settings.set(p
 //   Podcasts:  update interval, period of 'Latest episodes', update at startup, ask before unsubscribing, 'Discover' on/off, the podcasts hidden from 'Discover' (reset button, only while 'Discover' is on and there are any)
 //   Downloads: download folder and parallelism, delete downloads after playing
 //   Notifications: new episodes, finished downloads, next episode starts (plus a hint on the per-podcast switch in the info window)
-//   Other:     skip distances, statistics
+//   Other:     skip distances, statistics, synchronisation across devices (see syncSection)
 // Open tab of the settings window ('ui' = interface, 'pod' = podcasts, 'dl' = downloads, 'notify' = notifications, 'misc' = other)
 let settingsTab = 'ui';
 async function openSettings() {
@@ -1944,10 +1944,75 @@ async function openSettings() {
     panel('misc',
       row(t('set.skipBack'), sel(SET.skipBack, SKIP_OPTS.map((n) => [n, t('set.sec', { n })]), async (v) => { await saveSetting({ skipBack: +v }); updateSkipUI(); })),
       row(t('set.skipFwd'), sel(SET.skipFwd, SKIP_OPTS.map((n) => [n, t('set.sec', { n })]), async (v) => { await saveSetting({ skipFwd: +v }); updateSkipUI(); })),
-      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.stats !== false ? { checked: '' } : {}), onchange: async (ev) => { await saveSetting({ stats: ev.target.checked }); applyStatsUI(); } }), t('set.stats'))),
+      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.stats !== false ? { checked: '' } : {}), onchange: async (ev) => { await saveSetting({ stats: ev.target.checked }); applyStatsUI(); } }), t('set.stats')),
+      await syncSection()),
     h('div', { class: 'set-ver' }, 'Podiverse ' + (SET.version || '')));
   overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
 }
+// Section 'Synchronisation' of the settings (tab 'Other'). Off: explanation and the folder choices - quick buttons for the sync services
+// found on this computer (iCloud Drive, OneDrive) and 'Choose another folder'. On: the folder (change / switch off), the state of the
+// last synchronisation and the other devices, 'Synchronise now'. The state is updated while the window is open (event 'sync:status').
+let syncStatus = { on: false }, syncPaint = null;
+const SYNC_SERVICES = { icloud: 'iCloud Drive', onedrive: 'OneDrive' };
+// Readable name of the sync folder: the part from the sync service on ('iCloud Drive › Podiverse Sync'), otherwise the full path
+function syncDirName(p) {
+  const parts = (m, name) => name + m.split(/[\\/]/).filter(Boolean).map((x) => ' › ' + x).join('');
+  let m;
+  if ((m = /com~apple~CloudDocs(.*)$/.exec(p)) || (m = /[\\/]iCloudDrive(.*)$/.exec(p))) return parts(m[1], 'iCloud Drive');
+  if ((m = /[\\/](OneDrive[^\\/]*)(.*)$/.exec(p))) return parts(m[2], m[1].replace(/^OneDrive-?/, 'OneDrive ').trim());
+  return p;
+}
+// '5 minutes ago' in the UI language
+function relTime(ms) {
+  const d = (ms - Date.now()) / 1000, rtf = new Intl.RelativeTimeFormat(LOC, { numeric: 'auto' });
+  for (const [u, n] of [['day', 86400], ['hour', 3600], ['minute', 60]]) if (Math.abs(d) >= n) return rtf.format(Math.round(d / n), u);
+  return rtf.format(0, 'minute');
+}
+async function syncSection() {
+  const [cands, st] = await Promise.all([api.sync.candidates(), api.sync.status()]);
+  syncStatus = st || syncStatus;
+  const box = h('div');
+  const choose = async (p) => {
+    const r = await api.sync.choose(p || null, t('set.syncChooseTitle'));
+    if (r && r.error) toast(t(/EPERM|EACCES/.test(r.error) ? 'set.syncErrPerm' : 'set.syncErr', { e: r.error }));
+    else if (r && r.settings) { SET = { ...SET, ...r.settings }; syncStatus = { on: true, at: 0, devices: [] }; paint(); }
+  };
+  const paint = () => {
+    const S = syncStatus || {};
+    if (!SET.syncDir) {
+      box.replaceChildren(h('div', { class: 'set-desc' }, t('set.syncIntro')),
+        h('div', { class: 'btns sync-btns' }, cands.map((c) => h('button', { class: 'btn sec sm', title: c.path, onclick: () => choose(c.path) }, SYNC_SERVICES[c.kind] || c.kind)),
+          h('button', { class: 'btn sec sm', onclick: () => choose(null) }, t('set.syncOther'))));
+      return;
+    }
+    const err = S.error ? t(/EPERM|EACCES/.test(S.error) ? 'set.syncErrPerm' : 'set.syncErr', { e: S.error }) : null;
+    const others = (S.devices || []).map((d) => `${d.name} (${relTime(d.written)})`);
+    box.replaceChildren(
+      h('div', { class: 'set-row' }, h('label', { class: 'set-l' }, t('set.syncFolder')), h('div', { class: 'dirctl' },
+        h('span', { class: 'dirp', title: SET.syncDir }, syncDirName(SET.syncDir)),
+        h('button', { class: 'btn sec sm', onclick: () => choose(null) }, t('set.syncChange')),
+        h('button', { class: 'btn sec sm', onclick: async () => { SET = { ...SET, ...(await api.sync.off()) }; syncStatus = { on: false }; paint(); } }, t('set.syncOff')))),
+      h('div', { class: 'sync-state' + (err ? ' err' : '') }, err || (S.at ? t('set.syncLast', { t: relTime(S.at) }) : t('set.syncNever'))),
+      h('div', { class: 'set-desc' }, others.length ? t('set.syncDevices', { d: others.join(', ') }) : t('set.syncNoDevices')),
+      h('div', { class: 'btns' }, h('button', { class: 'btn sec sm', onclick: async (ev) => {
+        ev.currentTarget.disabled = true;
+        syncStatus = (await api.sync.now()) || syncStatus; paint();
+        if (!syncStatus.error) toast(t('set.syncDone'));
+      } }, t('set.syncNow'))));
+  };
+  syncPaint = () => { if (box.isConnected) paint(); else syncPaint = null; };
+  paint();
+  return h('div', null, h('div', { class: 'set-h' }, t('set.sync')), box);
+}
+api.on('sync:status', (st) => { syncStatus = st; if (syncPaint) syncPaint(); });
+// Values of another device were taken over: the loaded, paused episode jumps to the new position (the lists are reloaded by 'data:changed')
+api.on('sync:applied', async ({ eps }) => {
+  const e = state.ep;
+  if (!e || !eps.includes(e.id) || !media.paused) return;
+  const n = await api.eps.get(e.id); if (!n) return;
+  e.position = n.position; e.played = n.played;
+  if (Number.isFinite(media.duration)) media.currentTime = n.played ? 0 : Math.min(n.position, media.duration);
+});
 // The gear at the top right opens the settings
 $('#btn-settings').onclick = openSettings;
 setIcon('#btn-settings', 'gear', 20);

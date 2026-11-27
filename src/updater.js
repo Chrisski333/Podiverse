@@ -11,14 +11,18 @@
 //   { type: 'refreshAll', id, ids, force }              update several shows, at most 6 at a time -> result { done }
 //   { type: 'load', id, url, opts }                     load a feed and store it (opts.subscribe) -> result of loadFeed
 //   { type: 'reset', id, show }                         discard manual changes of a show and take the feed values again
+//   { type: 'syncConfig', dir, deviceId, deviceName, version }  switch the synchronisation across devices on (dir) or off (see sync.js)
+//   { type: 'syncNow', id } / { type: 'syncFlush', id } merge and write now / write the own sync file now
 // Answers: { id, result } or { id, error }. Events in between: { event: 'progress', done, total } (refreshAll),
 // { event: 'autoDownload', ids } (new episodes of shows with automatic downloads), { event: 'newEpisodes', show, eps } (for the
-// notification, see refresh), { event: 'unreadable', url, text } (see loadFeed).
+// notification, see refresh), { event: 'unreadable', url, text } (see loadFeed), { event: 'syncStatus', status } and
+// { event: 'syncApplied', eps, played } (values taken over from other devices, see sync.js).
 const DB = require('./db');
 const Feeds = require('./feeds');
 const { readFeedText } = require('./feedparse');
+const Sync = require('./sync');
 
-let db = null, F = null;
+let db = null, F = null, sync = null;
 const post = (m) => process.parentPort.postMessage(m);
 
 // Runs async tasks with at most max at the same time (like limiter() in main.js)
@@ -52,6 +56,7 @@ const jobs = {
     db = DB.open(file);
     db.exec('PRAGMA busy_timeout=5000');
     F = Feeds.create({ db: () => db, userAgent, readFeed: async (text, prev) => readFeedText(text, prev), onUnreadable: (url, text) => post({ event: 'unreadable', url, text }) });
+    sync = Sync.create({ db: () => db, F, post });
   },
   refresh: ({ show, force }) => refresh(show, force),
   async refreshAll({ ids, force }) {
@@ -61,9 +66,13 @@ const jobs = {
       try { await refresh(id, force); } catch { /* individual feeds are allowed to fail (the failure is recorded in the database) */ }
       post({ event: 'progress', done: ++done, total: ids.length });
     })));
+    sync.afterRefresh(); // new episodes may make values of other devices applicable
     return { done };
   },
   load: ({ url, opts }) => F.loadFeed(url, opts || {}),
+  syncConfig: (m) => sync.configure(m.dir ? { dir: m.dir, deviceId: m.deviceId, deviceName: m.deviceName, version: m.version } : null),
+  syncNow: () => sync.now(),
+  syncFlush: () => sync.flush(),
   async reset({ show }) {
     const s = db.prepare('SELECT feed_url FROM shows WHERE id=?').get(show); if (!s) return false;
     const meta = await F.fetchFeed(s.feed_url);

@@ -89,6 +89,14 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
 - **Show overview**: filter by language, category, publisher (several at once, including "Not specified" for podcasts without a
   publisher), last update and unplayed episodes; on a show page a click on the publisher or the category opens the overview filtered by it; sort by name or last update (default: name A-Z); right click on a show to refresh it,
   play/download its latest episode, edit its information (changes survive feed updates and can be reset to the feed values) or unsubscribe
+- **Synchronisation across devices** without an own server (settings, tab "Other"): through a folder that iCloud Drive, OneDrive or
+  another service (Dropbox, Google Drive, Nextcloud, Syncthing, ...) keeps the same on all devices - choose the same folder on every
+  device (iCloud Drive and OneDrive are offered directly when they are found). Synchronised: subscriptions, playback position, played,
+  saved, "Up next" and the per-podcast settings (download automatically, notifications); downloads and program settings stay on each
+  device. Every device writes only its own file (`Podiverse Sync/<device id>.json.gz`) and reads the others; per value the newest change
+  wins (time stamps set by database triggers). Podcasts subscribed elsewhere are loaded, episodes not known yet are fetched by updating
+  their podcast. The own file is written 10 s after a change (while playing at most every 2 minutes) and when quitting; the other files
+  are read when the folder reports a change and every minute. iCloud files that are only in the cloud are requested (macOS).
 - **Statistics**: listening time, episodes/podcasts heard, top 5 podcasts and categories for several periods (can be switched off)
 - **OPML import/export**: both open a selection dialog with the option "All" (checked at the start) and lists of languages and categories.
   The import first analyses the file (every feed is downloaded once to learn its language and categories) and never adds a podcast that is
@@ -135,6 +143,7 @@ Inside `Downloads/` (or the chosen download folder) the episodes are stored as `
 ```
 src/main.js        main process: window, IPC, downloads, statistics, OPML, protocols; hands out update jobs
 src/updater.js     update process: updates/subscribes podcasts (separate process)
+src/sync.js        synchronisation across devices through a shared folder (runs in the update process)
 src/feeds.js       loading and storing feeds (network, encoding, database, duplicates, moved/unreachable feeds)
 src/feedparse.js   reading and repairing feeds and OPML files
 src/db.js          SQLite schema and queries (node:sqlite)

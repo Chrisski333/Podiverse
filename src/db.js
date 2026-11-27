@@ -123,7 +123,37 @@ CREATE TABLE IF NOT EXISTS queue(
   ord INTEGER PRIMARY KEY,
   episode_id INTEGER NOT NULL UNIQUE REFERENCES episodes(id) ON DELETE CASCADE
 );
+
+-- Values of the synchronisation across devices (see sync.js): 'queue_ts' = time of the last change of the queue,
+-- 'dirty' = time of the last change of any synchronised value (the sync writes its file after such a change)
+CREATE TABLE IF NOT EXISTS sync_meta(
+  k TEXT PRIMARY KEY,
+  v INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO sync_meta(k, v) VALUES('queue_ts', 0), ('dirty', 0);
 `;
+
+// Current time in ms since 1970, in SQL (for the triggers below)
+const NOW_MS = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
+// Synchronisation across devices (see sync.js): every synchronised value has a time stamp of its last change (column <name>_ts). The
+// triggers set it whenever a value really changes - wherever the change comes from (UI, update process, ...). A change that sets the
+// time stamp itself (a value taken over from another device keeps that device's time stamp) is left alone by the triggers. Each trigger
+// also notes the change in sync_meta('dirty'), and changes of the queue set sync_meta('queue_ts').
+const SYNC_FIELDS = [
+  ['episodes', 'position', 'pos_ts'], ['episodes', 'played', 'played_ts'], ['episodes', 'saved', 'saved_ts'],
+  ['shows', 'subscribed', 'sub_ts'], ['shows', 'auto_download', 'auto_ts'], ['shows', 'notify', 'notify_ts'],
+];
+const SYNC_TRIGGERS = SYNC_FIELDS.map(([table, col, ts]) => `
+CREATE TRIGGER IF NOT EXISTS sync_${table}_${col} AFTER UPDATE OF ${col} ON ${table}
+  WHEN NEW.${col} IS NOT OLD.${col} AND NEW.${ts} IS OLD.${ts}
+BEGIN
+  UPDATE ${table} SET ${ts} = ${NOW_MS} WHERE id = NEW.id;
+  UPDATE sync_meta SET v = ${NOW_MS} WHERE k = 'dirty';
+END;`).join('') + ['INSERT', 'DELETE', 'UPDATE'].map((op) => `
+CREATE TRIGGER IF NOT EXISTS sync_queue_${op.toLowerCase()} AFTER ${op} ON queue
+BEGIN
+  UPDATE sync_meta SET v = ${NOW_MS} WHERE k IN ('queue_ts', 'dirty');
+END;`).join('');
 
 // Opens (or creates) the database file and sets it up:
 //   WAL journal + synchronous=NORMAL  -> fast writes, still safe on a crash
@@ -145,6 +175,24 @@ function open(file) {
   addCols('episodes', [['dl_keep', 'INTEGER NOT NULL DEFAULT 0']]);
   addCols('shows', [['fail_count', 'INTEGER NOT NULL DEFAULT 0'], ['first_fail', 'INTEGER'], ['last_fail', 'INTEGER'], ['last_error', 'TEXT'], ['fail_perm', 'INTEGER NOT NULL DEFAULT 0'],
     ['feed_hash', 'TEXT'], ['notify', 'INTEGER NOT NULL DEFAULT 1']]);
+  // Time stamps of the synchronisation (see SYNC_FIELDS). Values that already differ from the default get a time stamp when the columns are added
+  // (the time of the last playback or of saving where known, otherwise now), so that they count as changes for the other devices.
+  const syncNew = !new Set(db.prepare('PRAGMA table_info(episodes)').all().map((c) => c.name)).has('pos_ts');
+  addCols('episodes', [['pos_ts', 'INTEGER NOT NULL DEFAULT 0'], ['played_ts', 'INTEGER NOT NULL DEFAULT 0'], ['saved_ts', 'INTEGER NOT NULL DEFAULT 0']]);
+  addCols('shows', [['sub_ts', 'INTEGER NOT NULL DEFAULT 0'], ['auto_ts', 'INTEGER NOT NULL DEFAULT 0'], ['notify_ts', 'INTEGER NOT NULL DEFAULT 0']]);
+  if (syncNew) {
+    const now = Date.now();
+    tx(db, () => {
+      db.prepare('UPDATE episodes SET pos_ts = COALESCE(last_played, ?) WHERE position > 0').run(now);
+      db.prepare('UPDATE episodes SET played_ts = COALESCE(last_played, ?) WHERE played = 1').run(now);
+      db.prepare('UPDATE episodes SET saved_ts = COALESCE(saved_at, ?) WHERE saved = 1').run(now);
+      db.prepare('UPDATE shows SET sub_ts = CASE WHEN added_at > 0 THEN added_at ELSE ? END WHERE subscribed = 1').run(now);
+      db.prepare('UPDATE shows SET auto_ts = ? WHERE auto_download = 1').run(now);
+      db.prepare('UPDATE shows SET notify_ts = ? WHERE notify = 0').run(now);
+      db.prepare("UPDATE sync_meta SET v = ? WHERE k = 'queue_ts' AND EXISTS (SELECT 1 FROM queue)").run(now);
+    });
+  }
+  db.exec(SYNC_TRIGGERS);
   return db;
 }
 

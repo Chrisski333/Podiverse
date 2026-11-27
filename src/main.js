@@ -14,6 +14,7 @@ const { app, BrowserWindow, ipcMain, protocol, net, shell, dialog, nativeImage, 
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const os = require('os');
 const { Readable, Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 const { Worker } = require('worker_threads');
@@ -66,8 +67,9 @@ const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
 // autoDeleteDl = delete a downloaded episode after it has been played to the end, discoverOn = the 'Discover' view (search in the Apple directory and charts) is available.
 // notifyNew / notifyDl / notifyNext = notifications of new episodes, finished downloads and the next episode of the queue,
 // confirmUnsub = ask before unsubscribing from a podcast, latestRange = period of the 'Latest episodes' view (see LATEST_RANGES), lastRefresh = time of the last full update (used for the interval),
-// prevRefresh = time of the full update before it (start of the period 'since the last update')
-const DEFAULTS = { notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
+// prevRefresh = time of the full update before it (start of the period 'since the last update'),
+// syncDir = folder of the synchronisation across devices ('' = off, see sync.js), deviceId = random id of this device for the synchronisation
+const DEFAULTS = { syncDir: '', deviceId: '', notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
 // Current settings in memory (saved to settings.json on every change)
 let settings = { ...DEFAULTS };
 // Path of the settings file inside the data folder
@@ -97,6 +99,8 @@ function setSettings(p, save = true) {
   for (const k of ['notifyNew', 'notifyDl', 'notifyNext']) if (typeof p[k] === 'boolean') settings[k] = p[k];
   if (Number.isFinite(p.lastRefresh)) settings.lastRefresh = p.lastRefresh;
   if (Number.isFinite(p.prevRefresh)) settings.prevRefresh = p.prevRefresh;
+  if (typeof p.syncDir === 'string' && p.syncDir.length < 1000 && (p.syncDir === '' || path.isAbsolute(p.syncDir))) settings.syncDir = p.syncDir;
+  if (typeof p.deviceId === 'string' && /^[0-9a-f]{32}$/.test(p.deviceId)) settings.deviceId = p.deviceId;
   if (save) { try { fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch { /* the settings cannot be saved (e.g. read-only folder): keep working with the values in memory */ } }
 }
 // The target folder is determined anew for every download so that a change takes effect immediately.
@@ -113,7 +117,7 @@ function applyTheme() {
 }
 // Settings that are passed on to the UI (including the system languages for automatic language detection, and the program version)
 const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'teal', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn, latestRange: settings.latestRange, confirmUnsub: settings.confirmUnsub,
-  notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext,
+  notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext, syncDir: settings.syncDir,
   systemLangs: [...app.getPreferredSystemLanguages(), app.getLocale()], version: app.getVersion() });
 // Start time of the program (for the delayed catch-up update)
 const STARTED = Date.now();
@@ -254,12 +258,17 @@ function startUpdater() {
     else if (m.event === 'autoDownload') m.ids.forEach((id) => dl.start(id));
     else if (m.event === 'newEpisodes') queueNewEpisodes(m);
     else if (m.event === 'unreadable') rememberUnreadable(m.url, m.text);
+    else if (m.event === 'syncStatus') { syncStatus = m.status; send('sync:status', syncStatus); }
+    else if (m.event === 'syncApplied') syncApplied(m);
   });
   updater.on('exit', () => {
     for (const j of upJobs.values()) j.reject(new Error('The update process stopped'));
     upJobs.clear(); updater = null;
+    // the synchronisation runs in the update process: start it again if it stopped unexpectedly
+    if (settings.syncDir && !quitting) setTimeout(() => { if (!updater && !quitting) startUpdater(); }, 5000);
   });
   updater.postMessage({ type: 'init', db: path.join(app.getPath('userData'), 'podiverse.db'), userAgent: UA });
+  if (settings.syncDir) updater.postMessage({ type: 'syncConfig', ...syncCfg() });
 }
 // Sends a job to the update process and resolves with its result (rejects with its error)
 function updaterCall(type, args) {
@@ -284,6 +293,48 @@ function flushNewEpisodes() {
   if (newEps.length && settings.notifyNew) send('notify:new', newEps);
   newEps = [];
 }
+/* ---------- Synchronisation across devices ---------- */
+// Runs in the update process (see sync.js); the main process chooses the folder, passes the configuration on and reacts to changes.
+// The files go into the sub folder SYNC_SUB of the chosen folder (unless the chosen folder is that sub folder already).
+const SYNC_SUB = 'Podiverse Sync';
+let syncStatus = { on: false };
+const syncCfg = () => ({ dir: settings.syncDir, deviceId: settings.deviceId, deviceName: os.hostname().replace(/\.local$/i, ''), version: app.getVersion() });
+// Passes the current configuration to the update process (also switches it off)
+function syncConfigure() {
+  if (!settings.syncDir) { syncStatus = { on: false }; if (updater) updaterCall('syncConfig', { dir: '' }).catch(() => {}); return; }
+  updaterCall('syncConfig', syncCfg()).catch(() => {});
+}
+// Values of other devices were taken over: reload the views; downloads of episodes that became played may be deleted (setting
+// 'delete after playing'); the UI updates the position of the loaded episode (see 'sync:applied' in app.js)
+function syncApplied(m) {
+  for (const id of m.played || []) autoDeleteAfterPlay(id);
+  dataChanged();
+  send('sync:applied', { eps: m.eps || [] });
+}
+// Folders of the sync services found on this computer (offered as quick choices in the settings)
+function syncCandidates() {
+  const home = os.homedir(), out = [];
+  const add = (kind, p) => { try { if (p && fs.statSync(p).isDirectory() && !out.some((o) => o.path === p)) out.push({ kind, path: p }); } catch { /* not there */ } };
+  if (process.platform === 'darwin') {
+    add('icloud', path.join(home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs'));
+    try { for (const n of fs.readdirSync(path.join(home, 'Library', 'CloudStorage'))) if (/^OneDrive/i.test(n)) add('onedrive', path.join(home, 'Library', 'CloudStorage', n)); } catch { /* no CloudStorage folder */ }
+  } else if (process.platform === 'win32') {
+    add('icloud', path.join(home, 'iCloudDrive'));
+    for (const k of ['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial']) add('onedrive', process.env[k]);
+  } else {
+    add('onedrive', path.join(home, 'OneDrive'));
+  }
+  return out;
+}
+// Switches the synchronisation to the folder 'dir' (its sub folder SYNC_SUB); the folder must be writable
+function syncUse(dir) {
+  const d = path.basename(dir) === SYNC_SUB ? dir : path.join(dir, SYNC_SUB);
+  try { fs.mkdirSync(d, { recursive: true }); fs.accessSync(d, fs.constants.W_OK); } catch (e) { return { error: e.code || 'EACCES' }; }
+  setSettings({ syncDir: d });
+  syncConfigure();
+  return { settings: publicSettings() };
+}
+
 // Loads a feed and stores it (opts.subscribe = also subscribe; duplicates are checked first). Without subscribe only a preview show is created.
 const loadFeed = (url, opts = {}) => updaterCall('load', { url: String(url || ''), opts });
 // Updates a single show (force: not conditional, also an unchanged feed is read)
@@ -1155,6 +1206,18 @@ function registerIpc() {
     setSettings({ downloadDir: d });
     return { settings: publicSettings() };
   });
+  // Synchronisation across devices: quick choices, choose a folder (path of a quick choice or via the system dialog), switch off,
+  // synchronise now, current state
+  ipcMain.handle('sync:candidates', () => syncCandidates());
+  ipcMain.handle('sync:choose', async (_e, p, title) => {
+    if (typeof p === 'string' && syncCandidates().some((c) => c.path === p)) return syncUse(p);
+    const r = await dialog.showOpenDialog(win, { title: String(title || ''), defaultPath: settings.syncDir || (syncCandidates()[0] || {}).path || os.homedir(), properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return { canceled: true };
+    return syncUse(r.filePaths[0]);
+  });
+  ipcMain.handle('sync:off', () => { setSettings({ syncDir: '' }); syncConfigure(); return publicSettings(); });
+  ipcMain.handle('sync:now', async () => { if (!settings.syncDir) return syncStatus; try { return await updaterCall('syncNow', {}); } catch { return syncStatus; } });
+  ipcMain.handle('sync:status', () => syncStatus);
   // Open links in the default browser - http(s) only, no other schemes
   handle('open:external', (url) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); });
 }
@@ -1186,6 +1249,7 @@ app.whenReady().then(async () => {
   dirs = { downloads: path.join(app.getPath('userData'), 'Downloads'), art: path.join(app.getPath('userData'), 'ArtCache') };
   for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
   loadSettings(); applyTheme();
+  if (!settings.deviceId) setSettings({ deviceId: crypto.randomBytes(16).toString('hex') });
   // Open (or create) the database inside the data folder
   db = DB.open(path.join(app.getPath('userData'), 'podiverse.db'));
 
@@ -1202,9 +1266,10 @@ app.whenReady().then(async () => {
     } catch { /* folder missing */ }
   }
   run("UPDATE episodes SET dl_state=NULL WHERE dl_state IN ('queued','downloading')");
+  // (with the synchronisation on, shows that were unsubscribed are kept: their row records the unsubscription for the other devices)
   run(`DELETE FROM shows WHERE subscribed=0 AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.show_id=shows.id AND
        (e.saved=1 OR e.dl_state IS NOT NULL OR e.position>0 OR e.played=1 OR e.id IN (SELECT episode_id FROM queue)))
-       AND last_refresh < ?`, Date.now() - 3600e3);
+       AND last_refresh < ? AND (sub_ts = 0 OR ? = 0)`, Date.now() - 3600e3, settings.syncDir ? 1 : 0);
 
   // podiverse-media://f/<episode id>: serves the downloaded file of the episode (the path comes from the database, never from the URL)
   protocol.handle('podiverse-media', async (req) => {
@@ -1243,6 +1308,8 @@ app.whenReady().then(async () => {
   // After startup update all podcasts (if enabled) - after 2 seconds, once the start view has been built; afterwards a timer checks every
   // minute whether the interval has elapsed
   setTimeout(() => { if (settings.onStart) refreshAll(false, { startup: true }); }, 2000);
+  // The synchronisation starts together with it (it runs in the update process)
+  setTimeout(() => { if (settings.syncDir) syncConfigure(); }, 2000);
   setInterval(autoRefreshTick, 60e3);
 });
 
@@ -1253,4 +1320,14 @@ app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(
 // macOS: click on the dock icon without a window -> new window
 app.on('activate', () => { if (win) win.show(); else if (db) createWindow(); });
 // On quit: close the database cleanly (and set it to null first so that no late requests access it)
-app.on('before-quit', () => { quitting = true; if (updater) updater.kill(); const d = db; db = null; try { d && d.close(); } catch {} });
+// With the synchronisation on, the own sync file is written first (at most 3 seconds), so that the other devices get the last changes.
+let syncFlushed = false;
+app.on('before-quit', (e) => {
+  quitting = true;
+  if (settings.syncDir && updater && !syncFlushed) {
+    e.preventDefault(); syncFlushed = true;
+    Promise.race([updaterCall('syncFlush', {}), new Promise((r) => setTimeout(r, 3000))]).catch(() => {}).finally(() => app.quit());
+    return;
+  }
+  if (updater) updater.kill(); const d = db; db = null; try { d && d.close(); } catch {}
+});
