@@ -209,7 +209,9 @@ function scope(sc) {
     case 'latest': where.push('s.subscribed = 1'); if (sc.since > 0) { where.push('e.pub_date >= ?'); params.push(sc.since); } break;
     case 'downloads': where.push('e.dl_state IS NOT NULL'); order = "(e.dl_state = 'done'), " + (DL_SORTS[sc.sort] || DL_SORTS.dlDesc) + ', e.id'; break;
     case 'saved': where.push('e.saved = 1'); order = 'e.saved_at DESC'; break;
-    case 'queue': from += ' JOIN queue q ON q.episode_id = e.id'; order = 'q.ord'; break;
+    // (the queue drives the query - CROSS JOIN fixes the order; otherwise SQLite may scan all episodes and look each one up in the queue,
+    // which with a search text took 0.4 s instead of under 1 ms in a library of 300,000 episodes)
+    case 'queue': from = 'FROM queue q CROSS JOIN episodes e ON e.id = q.episode_id JOIN shows s ON s.id = e.show_id'; order = 'q.ord'; break;
     default: where.push('0');
   }
   // Optional filters (used by the 'Downloads' view): sc.showIds = podcasts, sc.langs = languages, sc.cats = categories (any hit counts),
@@ -249,4 +251,23 @@ function range(db, sc, offset, limit) {
   return db.prepare(`SELECT ${LIGHT} ${s.from} ${s.where} ORDER BY ${s.order} LIMIT ? OFFSET ?`).all(...s.params, limit, offset);
 }
 
-module.exports = { open, tx, n, count, range, searchCond, LIGHT };
+// Search in the subscribed shows ('Shows' view): ids of the shows that contain the text q in the fields chosen by the user
+// (fields = { name, eps, desc }, missing = all three): name = show title, eps = the title of one of its episodes,
+// desc = the show description or the start of one of its episode descriptions (the same fields as searchCond).
+// The episodes are searched in one pass (before: one pass per show - 1.5 s instead of 0.13 s with 300,000 episodes).
+function searchShows(db, q, fields) {
+  q = String(q || '').trim(); if (!q) return [];
+  const f = fields || {}, on = (k) => f[k] !== false;
+  const like = '%' + q.replace(/[\\%_]/g, (m) => '\\' + m) + '%';
+  const ids = new Set();
+  const showConds = [...(on('name') ? ["title LIKE ? ESCAPE '\\'"] : []), ...(on('desc') ? ["description LIKE ? ESCAPE '\\'"] : [])];
+  if (showConds.length) for (const r of db.prepare(`SELECT id FROM shows WHERE subscribed = 1 AND (${showConds.join(' OR ')})`).all(...showConds.map(() => like))) ids.add(r.id);
+  const epConds = [...(on('eps') ? ["e.title LIKE ? ESCAPE '\\'"] : []), ...(on('desc') ? ["e.snippet LIKE ? ESCAPE '\\'"] : [])];
+  if (epConds.length) {
+    for (const r of db.prepare(`SELECT DISTINCT e.show_id FROM episodes e JOIN shows s ON s.id = e.show_id WHERE s.subscribed = 1 AND (${epConds.join(' OR ')})`)
+      .all(...epConds.map(() => like))) ids.add(r.show_id);
+  }
+  return [...ids];
+}
+
+module.exports = { open, tx, n, count, range, searchCond, searchShows, LIGHT };

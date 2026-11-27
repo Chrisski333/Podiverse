@@ -116,8 +116,9 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
 - Covers are resized once to 480 px and cached on disk (`podiverse-art://`), with lazy loading. The main process only downloads them;
   decoding and resizing happen in a Web Worker of the UI (`renderer/artworker.js`), so many new covers never block the program.
   Covers that cannot be loaded are not requested again for an hour.
-- The sections of "Listen now" are computed in a worker thread with its own read-only database connection (`src/homeworker.js`);
-  with 300,000 episodes they take about 40 ms.
+- Queries that can take longer in large libraries run in a worker thread with its own read-only database connection
+  (`src/queryworker.js`): the sections of "Listen now" (about 40 ms with 300,000 episodes), the search in "Shows" and all episode
+  lists with a search text. The program keeps responding while typing a search.
 - Local downloads are streamed with range support (seeking without loading).
 
 ## Data
@@ -134,7 +135,8 @@ src/updater.js     update process: updates/subscribes podcasts (separate process
 src/feeds.js       loading and storing feeds (network, encoding, database, duplicates, moved/unreachable feeds)
 src/feedparse.js   reading and repairing feeds and OPML files
 src/db.js          SQLite schema and queries (node:sqlite)
-src/home.js        sections of the 'Listen now' view (run in src/homeworker.js)
+src/home.js        sections of the 'Listen now' view (run in src/queryworker.js)
+src/queryworker.js worker thread for read-only queries (Listen now, searches)
 src/feedworker.js  worker thread of the main process for feedparse.js
 src/preload.js     narrow, secured API for the UI
 renderer/          UI (index.html, styles.css, app.js, i18n-a.js/i18n-b.js = translations, artworker.js = cover resizing)

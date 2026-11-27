@@ -825,24 +825,30 @@ function withSince(sc) {
   return { ...sc, since: ms === -1 ? settings.prevRefresh : ms ? Date.now() - ms : 0 };
 }
 
-// Worker thread for the sections of 'Listen now' (src/homeworker.js), started on first use; jobs are matched by id.
-// If the worker fails, its open jobs are rejected (the caller then builds the sections itself) and a new one is started next time.
-let homeWorker = null, homeJob = 0;
-const homeJobs = new Map();
-function homeSections(opts) {
+// Worker thread for read-only queries that can take a while in large libraries (src/queryworker.js): the sections of 'Listen now',
+// the search in the subscribed shows and episode lists with a search text. Started on first use; jobs are matched by id. If the worker
+// fails, its open jobs are rejected - the caller then runs the query itself (see query()) - and a new one is started next time.
+let queryWorker = null, queryJob = 0;
+const queryJobs = new Map();
+function queryInWorker(op, args) {
   return new Promise((resolve, reject) => {
-    if (!homeWorker) {
-      homeWorker = new Worker(path.join(__dirname, 'homeworker.js'));
-      homeWorker.on('message', ({ id, result, error }) => {
-        const j = homeJobs.get(id); homeJobs.delete(id);
+    if (!queryWorker) {
+      queryWorker = new Worker(path.join(__dirname, 'queryworker.js'));
+      queryWorker.on('message', ({ id, result, error }) => {
+        const j = queryJobs.get(id); queryJobs.delete(id);
         if (j) { if (error) j.reject(new Error(error)); else j.resolve(result); }
       });
-      homeWorker.on('error', (e) => { for (const j of homeJobs.values()) j.reject(e); homeJobs.clear(); homeWorker = null; });
+      queryWorker.on('error', (e) => { for (const j of queryJobs.values()) j.reject(e); queryJobs.clear(); queryWorker = null; });
     }
-    const id = ++homeJob;
-    homeJobs.set(id, { resolve, reject });
-    homeWorker.postMessage({ id, file: path.join(app.getPath('userData'), 'podiverse.db'), opts });
+    const id = ++queryJob;
+    queryJobs.set(id, { resolve, reject });
+    queryWorker.postMessage({ id, file: path.join(app.getPath('userData'), 'podiverse.db'), op, args });
   });
+}
+// Runs a query in the worker thread; if that fails, here (fallback)
+async function query(op, args, fallback) {
+  try { return await queryInWorker(op, args); }
+  catch (e) { console.warn(`query '${op}': worker failed, running in the main process:`, e.message); return fallback(); }
 }
 
 // Registers all IPC handlers (once at startup)
@@ -854,21 +860,9 @@ function registerIpc() {
       (SELECT COUNT(*) FROM episodes e WHERE e.show_id=s.id AND e.played=0 AND e.pub_date > s.added_at - 1209600000) AS unplayed,
       (SELECT MAX(pub_date) FROM episodes e WHERE e.show_id=s.id) AS latest
     FROM shows s WHERE s.subscribed=1 ORDER BY latest DESC`).map((s) => ({ ...s, dead: isDead(s) })));
-  // Search in the subscribed shows ('Shows' view): ids of the shows that contain the text q in the fields chosen by the user
-  // (fields = { name, eps, desc }, missing = all three): name = show title, eps = the title of one of its episodes,
-  // desc = the show description or the start of one of its episode descriptions (the same fields as searchCond in db.js)
-  handle('shows:search', (q, fields) => {
-    q = String(q || '').trim(); if (!q) return [];
-    const f = fields || {}, on = (k) => f[k] !== false;
-    const like = '%' + q.replace(/[\\%_]/g, (m) => '\\' + m) + '%';
-    const ep = (col) => `EXISTS (SELECT 1 FROM episodes e WHERE e.show_id = s.id AND e.${col} LIKE ? ESCAPE '\\')`;
-    const conds = [];
-    if (on('name')) conds.push("s.title LIKE ? ESCAPE '\\'");
-    if (on('eps')) conds.push(ep('title'));
-    if (on('desc')) conds.push("s.description LIKE ? ESCAPE '\\'", ep('snippet'));
-    if (!conds.length) return [];
-    return all(`SELECT s.id FROM shows s WHERE s.subscribed = 1 AND (${conds.join(' OR ')})`, ...conds.map(() => like)).map((r) => r.id);
-  });
+  // Search in the subscribed shows ('Shows' view, see searchShows in db.js) - in the worker thread
+  handle('shows:search', (q, fields) => query('searchShows', { q, fields }, () => DB.searchShows(db, q, fields)));
+;
   // One show with its episode count (detail page)
   handle('shows:get', (id) => get('SELECT s.*, (SELECT COUNT(*) FROM episodes WHERE show_id=s.id) AS ep_count FROM shows s WHERE id=?', id));
   // Preview of a show by feed URL (without subscribing); if it is already subscribed, the existing one is opened
@@ -996,13 +990,12 @@ function registerIpc() {
   handle('discover:unblockAll', () => { run('DELETE FROM discover_blocked'); });
 
   // Episode lists: count and (paginated) sections for the UI's virtual list; 'sc' describes the view (see scope() in db.js)
-  // Sections of the 'Listen now' view (see home.js); opts = { q, fields } (search of the view). Built in a worker thread (see
-  // homeSections); only if that fails, here.
-  handle('home:sections', async (opts) => {
-    try { return await homeSections(opts || {}); } catch (e) { console.warn('Listen now: worker failed, building in the main process:', e.message); return Home.build(db, opts || {}); }
-  });
-  handle('eps:count', (sc) => DB.count(db, withSince(sc)));
-  handle('eps:range', (sc, off, lim) => DB.range(db, withSince(sc), off, lim));
+  // Sections of the 'Listen now' view (see home.js); opts = { q, fields } (search of the view). Built in the query worker thread (see
+  // query()); only if that fails, here.
+  handle('home:sections', (opts) => query('home', { opts: opts || {} }, () => Home.build(db, opts || {})));
+  // Episode lists (count and sections, see scope() in db.js): with a search text in the worker thread, otherwise here (fast with the indexes)
+  handle('eps:count', (sc) => { const s = withSince(sc); return s && s.q ? query('count', { sc: s }, () => DB.count(db, s)) : DB.count(db, s); });
+  handle('eps:range', (sc, off, lim) => { const s = withSince(sc); return s && s.q ? query('range', { sc: s, off, lim }, () => DB.range(db, s, off, lim)) : DB.range(db, s, off, lim); });
   // One episode with details of its show
   handle('eps:get', (id) => get(`SELECT e.*, s.title AS show_title, s.image_url AS show_image, s.author AS show_author
     FROM episodes e JOIN shows s ON s.id=e.show_id WHERE e.id=?`, id));
