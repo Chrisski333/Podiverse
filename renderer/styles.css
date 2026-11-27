@@ -216,6 +216,10 @@ h2.sec { font-size: 19px; margin: 26px 0 12px; display: flex; align-items: cente
 .np-body { flex: 1; min-width: 0; }
 .np-title { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .np-sub { font-size: 12px; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Links in text: episode title / podcast in the player, publisher / category on a show page (only as wide as their text) */
+.np-title.lnk, .np-sub.lnk { width: fit-content; max-width: 100%; }
+.lnk { cursor: pointer; }
+.lnk:hover { text-decoration: underline; }
 .np-scrub { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--fg2); font-variant-numeric: tabular-nums; margin-top: 1px; }
 .np-scrub input { flex: 1; }
 /* Custom look of the sliders (progress, volume): thin track with a filled part (--v), the handle appears on hover */
@@ -229,8 +233,20 @@ input[type=range]:hover::-webkit-slider-thumb { opacity: 1; }
 /* Video stage: floating window for video podcasts - .big fills the main area, .mini is a small window at the bottom right, full screen is possible too */
 #stage { position: fixed; z-index: 20; background: #000; border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow); display: flex; flex-direction: column; }
 #stage.mini { right: 20px; bottom: 100px; width: 380px; height: 250px; }
+/* The small window is moved by its title bar and resized by invisible handles at its edges and corners (see placeMini in app.js) */
+#stage.mini .stage-bar { cursor: move; user-select: none; }
+#stage.moving { user-select: none; }
+#stage.moving video { pointer-events: none; }
+.stage-rs { position: absolute; z-index: 3; display: none; }
+#stage.mini .stage-rs { display: block; }
+.stage-rs.n, .stage-rs.s { left: 10px; right: 10px; height: 6px; cursor: ns-resize; }
+.stage-rs.e, .stage-rs.w { top: 10px; bottom: 10px; width: 6px; cursor: ew-resize; }
+.stage-rs.n { top: 0; } .stage-rs.s { bottom: 0; } .stage-rs.e { right: 0; } .stage-rs.w { left: 0; }
+.stage-rs.ne, .stage-rs.nw, .stage-rs.se, .stage-rs.sw { width: 12px; height: 12px; }
+.stage-rs.ne { top: 0; right: 0; cursor: nesw-resize; } .stage-rs.sw { bottom: 0; left: 0; cursor: nesw-resize; }
+.stage-rs.nw { top: 0; left: 0; cursor: nwse-resize; } .stage-rs.se { bottom: 0; right: 0; cursor: nwse-resize; }
 #stage.big { left: 240px; top: 0; right: 0; bottom: 84px; border-radius: 0; }
-#stage.big .stage-bar { padding-right: 56px; }
+#stage.big .stage-bar { padding-right: 70px; }
 #stage:fullscreen { border-radius: 0; }
 #stage video { flex: 1; min-height: 0; width: 100%; background: #000; object-fit: contain; }
 .stage-bar { display: flex; align-items: center; gap: 4px; padding: 4px 8px 4px 12px; background: #151517; color: #eee; font-size: 12.5px; }
@@ -245,14 +261,14 @@ input[type=range]:hover::-webkit-slider-thumb { opacity: 1; }
 @media (max-width: 820px) { #app { grid-template-columns: 200px 1fr; } #stage.big { left: 200px; } .show-head .cover { width: 150px; } }
 
 /* Settings window and gear button at the top right: rows (.set-row), select boxes (.sel), toggle (.seg), checkboxes (.set-check) */
-#btn-settings { position: fixed; top: 8px; right: 14px; z-index: 30; color: var(--fg2); }
+#btn-settings { position: fixed; top: 8px; right: 28px; z-index: 30; color: var(--fg2); }
 #btn-settings:hover { color: var(--fg); }
 .mac #btn-settings { top: 10px; }
-.sheet.set { width: min(480px, 92vw); padding: 24px 26px 22px; }
+.sheet.set { width: min(660px, 92vw); padding: 24px 26px 22px; }
 .sheet.set h2 { margin: 0 0 18px; font-size: 21px; }
 /* Tabs of the settings window: the open tab has an accent-colored underline; the panels have a minimum height so that the window does not jump */
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: -6px 0 6px; flex-wrap: wrap; }
-.tabs button { padding: 8px 12px; color: var(--fg2); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs button { padding: 8px 10px; color: var(--fg2); border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .tabs button:hover { color: var(--fg); }
 .tabs button.on { color: var(--fg); border-bottom-color: var(--fill); font-weight: 600; }
 .set-panel { min-height: 190px; }
@@ -382,6 +398,5 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 .ro.err { min-height: 20px; color: var(--fg2); font-size: 13px; }
 /* Reason why a podcast of an OPML file could not be loaded (after its name) */
 .faillist .why { color: var(--fg2); }
-/* Sub heading inside a tab of the settings window (e.g. 'Notifications') */
-.set-h { font-weight: 600; margin: 16px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
-.set-h + .set-check { border-top: 0; }
+/* Explanation below the options of a settings tab */
+.set-hint { color: var(--fg2); font-size: 12.5px; padding-top: 12px; margin-top: 8px; border-top: 1px solid var(--line); }

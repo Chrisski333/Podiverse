@@ -34,7 +34,7 @@ npm run icon         # regenerate build/icon.png
 
 All three platforms can also be built on GitHub: the workflow `.github/workflows/build.yml` (Actions tab -> "Build" -> "Run workflow",
 or push a tag such as `v1.5.1`, or push to a `main-*` branch with `[build]` in the commit message) builds macOS (Apple silicon + Intel),
-Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v1.6.2`; building a version again
+Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v1.7.0`; building a version again
 replaces its files). Releases do not use the storage for Actions artifacts. The newest release is kept; older ones are deleted 7 days
 after a newer one appeared, at most 10 are kept (also daily, once the workflow is on the default branch).
 
@@ -65,7 +65,7 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   no podcast feed) or over 30 days with any errors; it is then skipped at startup, tried at most once a day, and its info window offers
   "Try again" and "Search the directory for a new address". Feeds that moved for good (redirect 301/308 or `<itunes:new-feed-url>`) are
   followed and their new address is stored
-- **Notifications** (system notifications, each kind can be switched off in the settings, tab "Other"): new episodes after an update
+- **Notifications** (system notifications, each kind can be switched off in the settings, tab "Notifications"): new episodes after an update
   (collected into one notification; a podcast can be excluded in its info window; only episodes of the last 7 days), finished downloads
   and the start of the next episode from "Up next" (both only while Podiverse is in the background). A click opens the matching place
 - **Unsubscribe**: also from the info window (bottom left); the app asks first (with "Don't ask again"; can be switched in the settings)
@@ -79,12 +79,15 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   (only with subscriptions in several languages, for languages with at least 5 podcasts, ranked by your listening habits), available offline,
   for a short break (< 20 min), for the long haul (> 1 hour); without a listening history "new in your subscriptions"
 - **Player**: configurable skip buttons (5-120 s), speed 0.25-2x (capsule button of fixed size, as high as the other player buttons), sleep timer (including "end of episode"), volume, media keys,
-  playback position stored per episode; video podcasts are shown large, small (floating) or full screen
+  playback position stored per episode; a click on the episode title in the player opens its information, a click on the podcast name
+  opens its show page. Video podcasts are shown large, small (floating) or full screen; opening a view while the video is large switches
+  it to the small window, which can be moved by its title bar and resized at its edges and corners (its place is remembered)
 - **Downloads** for offline listening (own folder, 1-5 parallel downloads), optionally automatic for new episodes of a show.
   Every podcast gets its own sub folder named after it (characters that are not allowed in folder names are replaced by a space or removed);
   the "Downloads" view (running downloads first, then the downloaded episodes) can be filtered by podcast, language, category and played/unplayed (the last one only if both kinds exist) and sorted (default: newest download first).
   With the setting "delete after playing" a download is removed when the episode is played to the end, or counts as played (at least 90 % played and less than 90 seconds left), or is marked as played; episodes marked "Keep permanently" in their menu (shown with a pin) and episodes that were already played when they were downloaded are kept
-- **Show overview**: filter by language, category, last update and unplayed episodes, sort by name or last update (default: name A-Z); right click on a show to refresh it,
+- **Show overview**: filter by language, category, publisher (several at once, including "Not specified" for podcasts without a
+  publisher), last update and unplayed episodes; on a show page a click on the publisher or the category opens the overview filtered by it; sort by name or last update (default: name A-Z); right click on a show to refresh it,
   play/download its latest episode, edit its information (changes survive feed updates and can be reset to the feed values) or unsubscribe
 - **Statistics**: listening time, episodes/podcasts heard, top 5 podcasts and categories for several periods (can be switched off)
 - **OPML import/export**: both open a selection dialog with the option "All" (checked at the start) and lists of languages and categories.

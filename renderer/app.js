@@ -382,9 +382,12 @@ function disposeView() {
 // Switches to the view 'route' ({ name, q, ... }): dispose the old view, clear the main area, build the new view.
 // route.q = search text of the view (see the section 'Search'); a route without q shows the view without a search, so navigating to
 // another view clears the search field. replace=true: do not store in the history (back button). Errors are shown in the view.
-async function go(route, { replace = false } = {}) {
+// A video shown in the large stage would cover the view, so navigating switches it to the small window (keepStage: rebuilding the
+// same view, e.g. after a language change or new data, leaves it alone).
+async function go(route, { replace = false, keepStage = false } = {}) {
   // 'Discover' is switched off in the settings: go to the start page instead
   if (route.name === 'discover' && SET.discoverOn === false) route = { name: 'home' };
+  if (!keepStage && state.stageMode === 'big') setStageMode('mini');
   if (!replace && state.route) state.history.push(state.route);
   state.route = route;
   disposeView();
@@ -398,7 +401,7 @@ async function go(route, { replace = false } = {}) {
 // Back to the previous view (or to the start page)
 function back() { const r = state.history.pop(); if (r) go(r, { replace: true }); else go({ name: 'home' }, { replace: true }); }
 // Rebuild the current view (e.g. after a language change)
-const rerender = () => go(state.route, { replace: true });
+const rerender = () => go(state.route, { replace: true, keepStage: true });
 
 // Presentation of an episode in lists
 /* ================= Episode row ================= */
@@ -518,20 +521,21 @@ async function openEpisode(id) {
   overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
 }
 
-// Filter of the show overview: language, category, last update, unplayed episodes. The selection is remembered in the browser storage.
+// Filter of the show overview: language, category, publisher, last update, unplayed episodes. The selection is remembered in the browser storage.
 /* ================= Show filter ================= */
 // Periods of the filter 'Last updated' in milliseconds
 const UPD_MS = { '24h': 864e5, '7d': 7 * 864e5, '1m': 30 * 864e5, '2m': 61 * 864e5, '6m': 182 * 864e5, '1y': 365 * 864e5 };
 // Empty filter (show everything)
-const newFilter = () => ({ langs: [], cats: [], upd: 'any', unplayed: false });
+const newFilter = () => ({ langs: [], cats: [], authors: [], upd: 'any', unplayed: false });
 // Load the stored filter (if present and readable)
 state.filter = newFilter();
 try { const f = JSON.parse(localStorage.getItem('showFilter') || 'null'); if (f) state.filter = { ...newFilter(), ...f }; } catch {}
+if (!Array.isArray(state.filter.authors)) state.filter.authors = [];
 // Save the filter
 const saveFilter = () => { try { localStorage.setItem('showFilter', JSON.stringify(state.filter)); } catch {} };
 const resetFilter = () => { state.filter = newFilter(); saveFilter(); };
 // Is any filter set?
-const filterActive = () => { const f = state.filter; return f.langs.length || f.cats.length || f.upd !== 'any' || f.unplayed; };
+const filterActive = () => { const f = state.filter; return f.langs.length || f.cats.length || f.authors.length || f.upd !== 'any' || f.unplayed; };
 // Language name in the UI language (e.g. 'de' -> 'German')
 function langName(c) { try { return cap(new Intl.DisplayNames([LOC], { type: 'language' }).of(c) || c); } catch { return c; } }
 // Choices: only languages/categories that occur in at least one subscribed podcast
@@ -539,17 +543,29 @@ const filterLangs = () => [...new Set(state.shows.map((s) => s.language).filter(
 // Categories of a show as a list (JSON array in 'cats')
 const showCats = (s) => { try { const a = JSON.parse(s.cats); return Array.isArray(a) ? a : []; } catch { return []; } };
 const filterCats = () => [...new Set(state.shows.flatMap(showCats))].map((c) => [c, c]).sort((a, b) => a[1].localeCompare(b[1], LOC));
-// Removes selections that no longer exist and hides the language/category filter when there is only one value
+// Publisher (author) of a show; '' = no information
+const showAuthor = (s) => String(s.author || '').trim();
+// Choices of the publisher filter: the publishers of the subscribed podcasts, sorted by name, and at the end 'No information' (value '')
+// if at least one podcast has no publisher
+function filterAuthors() {
+  const all = new Set(state.shows.map(showAuthor));
+  const list = [...all].filter(Boolean).map((a) => [a, a]).sort((a, b) => a[1].localeCompare(b[1], LOC, { sensitivity: 'base', numeric: true }));
+  if (all.has('')) list.push(['', t('flt.noAuthor')]);
+  return list;
+}
+// Removes selections that no longer exist and hides the language/category/publisher filter when there is only one value
 function pruneFilter() {
-  const f = state.filter, l = filterLangs().map((x) => x[0]), c = filterCats().map((x) => x[0]);
+  const f = state.filter, l = filterLangs().map((x) => x[0]), c = filterCats().map((x) => x[0]), a = filterAuthors().map((x) => x[0]);
   keepOnly(f.langs, (x) => l.length > 1 && l.includes(x));
   keepOnly(f.cats, (x) => c.length > 1 && c.includes(x));
+  keepOnly(f.authors, (x) => a.length > 1 && a.includes(x));
 }
-// Does a show match the filter? All set criteria must apply (AND); within language/category one hit is enough (OR)
+// Does a show match the filter? All set criteria must apply (AND); within language/category/publisher one hit is enough (OR)
 function showPasses(s) {
   const f = state.filter;
   if (f.langs.length && !f.langs.includes(s.language)) return false;
   if (f.cats.length && !showCats(s).some((c) => f.cats.includes(c))) return false;
+  if (f.authors.length && !f.authors.includes(showAuthor(s))) return false;
   if (f.upd !== 'any') {
     const age = Date.now() - (s.latest || 0);
     if (f.upd === 'old') { if (age <= 365 * 864e5) return false; }
@@ -700,6 +716,23 @@ function showTile(s) {
   if (s.fail_count > 0) c.append(h('span', { class: 'warn', title: failText(s), html: icon('warn', 28) }));
   return tile;
 }
+// Opens the show overview with only the given filter set (other filters and the search are cleared), e.g. { authors: ['Name'] }
+function showsFilteredBy(preset) {
+  state.filter = { ...newFilter(), ...preset }; saveFilter();
+  go({ name: 'shows' });
+}
+// Line below the title of a show page: publisher and first category. Each is a link to the show overview filtered by it, as long as
+// subscribed podcasts have that value (otherwise the filter would find nothing and be dropped).
+function showByline(s) {
+  const au = showAuthor(s), cat = showCats(s)[0];
+  const part = (text, ok, tip, preset) => ok
+    ? h('span', { class: 'lnk', title: tip, onclick: () => showsFilteredBy(preset) }, text)
+    : h('span', null, text);
+  const kids = [];
+  if (au) kids.push(part(au, state.shows.some((x) => showAuthor(x) === au), t('show.byAuthor', { a: au }), { authors: [au] }));
+  if (cat) { if (kids.length) kids.push(' · '); kids.push(part(cat, state.shows.some((x) => showCats(x).includes(cat)), t('show.byCat', { c: cat }), { cats: [cat] })); }
+  return h('div', { class: 'au' }, kids);
+}
 // Notice shown when nothing is subscribed yet
 const emptyLibrary = () => h('div', { class: 'empty' }, ic('shows', 44), h('h3', null, t('empty.lib')), t('empty.libSub'), SET.discoverOn === false ? null : h('div', { style: 'margin-top:16px' }, h('button', { class: 'btn', onclick: () => go({ name: 'discover' }) }, t('empty.discover'))));
 
@@ -800,9 +833,10 @@ const VIEWS = {
       barHost.replaceChildren();
       const f = state.filter;
       const chip = (label, opts, selected) => filterChip(label, opts, selected, changed);
-      const langs = filterLangs(), cats = filterCats();
+      const langs = filterLangs(), cats = filterCats(), authors = filterAuthors();
       if (langs.length > 1) barHost.append(chip(t('flt.lang'), langs, f.langs));
       if (cats.length > 1) barHost.append(chip(t('flt.cat'), cats, f.cats));
+      if (authors.length > 1) barHost.append(chip(t('flt.author'), authors, f.authors));
       barHost.append(pillSelect(t('flt.upd'), ['any', '24h', '7d', '1m', '2m', '6m', '1y', 'old'].map((k) => [k, t('flt.' + k)]), f.upd, (v) => { f.upd = v; changed(); }));
       barHost.append(h('label', { class: 'fsel chk' }, h('input', { type: 'checkbox', ...(f.unplayed ? { checked: '' } : {}), onchange: (ev) => { f.unplayed = ev.target.checked; changed(); } }), t('flt.unplayed')));
       if (filterActive()) barHost.append(h('button', { class: 'link', onclick: () => { resetFilter(); changed(); } }, t('flt.reset')));
@@ -901,7 +935,7 @@ const VIEWS = {
     const page = h('div', { class: 'page' },
       state.history.length ? h('button', { class: 'back', onclick: back }, ic('chevron', 16), t('show.back')) : null,
       h('div', { class: 'show-head' }, cover(s.image_url),
-        h('div', { style: 'flex:1;min-width:0' }, h('h1', null, s.title), h('div', { class: 'au' }, [s.author, showCats(s)[0]].filter(Boolean).join(' · ')), desc, more,
+        h('div', { style: 'flex:1;min-width:0' }, h('h1', null, s.title), showByline(s), desc, more,
           h('div', { class: 'btns' }, subBtn,
             h('button', { class: 'btn sec', onclick: async () => { toast(t('show.refreshing')); try { await api.shows.refresh(s.id); toast(t('show.refreshed')); } catch (e) { toast(t('show.error', { e: errText(e) })); } } }, ic('refresh', 16), t('show.refresh')),
             subscribed ? auto : null,
@@ -1021,7 +1055,7 @@ function updateSkipUI() {
 // Colors the already filled part of a slider (progress/volume)
 const rangeFill = (inp) => inp.style.setProperty('--v', ((inp.value - inp.min) / (inp.max - inp.min)) * 100 + '%');
 
-// Video stage: 'big' (large picture), 'mini' (small window) or 'off' (hidden). For audio-only episodes it is always hidden.
+// Video stage: 'big' (large picture over the main area), 'mini' (small window) or 'off' (hidden). For audio-only episodes it is always hidden.
 function setStageMode(mode) { // 'big' | 'mini' | 'off'
   state.stageMode = mode;
   el.stage.classList.remove('big', 'mini', 'hidden');
@@ -1029,6 +1063,71 @@ function setStageMode(mode) { // 'big' | 'mini' | 'off'
   else el.stage.classList.add(mode);
   setIcon('#stage-size', mode === 'big' ? 'shrink' : 'expand', 16);
   el.video.classList.toggle('on', mode !== 'off' && state.ep && state.ep.is_video);
+  placeMini();
+}
+// The small video window can be moved (drag its title bar) and resized (drag an edge or a corner). Its place is kept in the browser
+// storage as { r, b, w, h }: distance from the right edge of the window and from the top of the player bar, width and height - so it
+// stays at the bottom right when the window grows. It is always kept inside the window above the player bar (MINI_GAP away from the edges).
+const MINI_MIN = { w: 240, h: 160 }, MINI_GAP = 8;
+let miniGeo = { r: 20, b: 16, w: 380, h: 250 };
+try { const g = JSON.parse(localStorage.getItem('stageMini') || 'null'); if (g && ['r', 'b', 'w', 'h'].every((k) => Number.isFinite(g[k]))) miniGeo = g; } catch {}
+// Area the small window may use: the window above the player bar
+const miniArea = () => ({ w: innerWidth, h: innerHeight - $('#player').offsetHeight });
+// Rectangle { x, y, w, h } of the small window for a stored place, shrunk and moved into the area if necessary
+function miniRect(g) {
+  const A = miniArea();
+  const w = Math.max(MINI_MIN.w, Math.min(g.w, A.w - 2 * MINI_GAP)), ht = Math.max(MINI_MIN.h, Math.min(g.h, A.h - 2 * MINI_GAP));
+  const x = Math.max(MINI_GAP, Math.min(A.w - g.r - w, A.w - w - MINI_GAP)), y = Math.max(MINI_GAP, Math.min(A.h - g.b - ht, A.h - ht - MINI_GAP));
+  return { x, y, w, h: ht };
+}
+// Stored place of a rectangle
+const miniGeoOf = (r) => { const A = miniArea(); return { r: A.w - r.x - r.w, b: A.h - r.y - r.h, w: r.w, h: r.h }; };
+// Puts the small window at its place r (default: the stored one) - or, in the other modes, removes the place again (their position
+// comes from the stylesheet)
+function placeMini(r) {
+  const st = el.stage.style;
+  if (state.stageMode !== 'mini') { st.left = st.top = st.width = st.height = st.right = st.bottom = ''; return; }
+  r = r || miniRect(miniGeo);
+  Object.assign(st, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px', right: 'auto', bottom: 'auto' });
+}
+window.addEventListener('resize', () => placeMini());
+// Dragging with the mouse on 'handle' (only if test(event) allows it): move(dx, dy, start rectangle) returns the new rectangle. While
+// dragging the pointer is captured (the video below must not take the events); at the end the place is stored.
+function miniDrag(handle, test, move) {
+  handle.addEventListener('pointerdown', (ev) => {
+    if (state.stageMode !== 'mini' || ev.button !== 0 || !test(ev)) return;
+    ev.preventDefault();
+    const r0 = el.stage.getBoundingClientRect(), x0 = ev.clientX, y0 = ev.clientY, start = { x: r0.left, y: r0.top, w: r0.width, h: r0.height };
+    let last = start;
+    handle.setPointerCapture(ev.pointerId);
+    el.stage.classList.add('moving');
+    const onMove = (e) => { last = move(e.clientX - x0, e.clientY - y0, start); placeMini(last); };
+    const onUp = () => {
+      handle.removeEventListener('pointermove', onMove); handle.removeEventListener('pointerup', onUp); handle.removeEventListener('pointercancel', onUp);
+      el.stage.classList.remove('moving');
+      miniGeo = miniGeoOf(last);
+      try { localStorage.setItem('stageMini', JSON.stringify(miniGeo)); } catch {}
+    };
+    handle.addEventListener('pointermove', onMove); handle.addEventListener('pointerup', onUp); handle.addEventListener('pointercancel', onUp);
+  });
+}
+// Moving: by the title bar (not its buttons)
+miniDrag($('.stage-bar'), (ev) => !ev.target.closest('button'), (dx, dy, s) => {
+  const A = miniArea();
+  return { ...s, x: Math.max(MINI_GAP, Math.min(s.x + dx, A.w - s.w - MINI_GAP)), y: Math.max(MINI_GAP, Math.min(s.y + dy, A.h - s.h - MINI_GAP)) };
+});
+// Resizing: invisible handles at the four edges and corners (n = top, s = bottom, e = right, w = left); the opposite edge stays in place
+for (const d of ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']) {
+  const hd = h('div', { class: 'stage-rs ' + d });
+  el.stage.append(hd);
+  miniDrag(hd, () => true, (dx, dy, s) => {
+    const A = miniArea(), r = { ...s };
+    if (d.includes('e')) r.w = Math.max(MINI_MIN.w, Math.min(s.w + dx, A.w - MINI_GAP - s.x));
+    if (d.includes('w')) { r.w = Math.max(MINI_MIN.w, Math.min(s.w - dx, s.x + s.w - MINI_GAP)); r.x = s.x + s.w - r.w; }
+    if (d.includes('s')) r.h = Math.max(MINI_MIN.h, Math.min(s.h + dy, A.h - MINI_GAP - s.y));
+    if (d.includes('n')) { r.h = Math.max(MINI_MIN.h, Math.min(s.h - dy, s.y + s.h - MINI_GAP)); r.y = s.y + s.h - r.h; }
+    return r;
+  });
 }
 $('#stage-size').onclick = () => setStageMode(state.stageMode === 'big' ? 'mini' : 'big');
 $('#stage-close').onclick = () => setStageMode('off');
@@ -1056,7 +1155,8 @@ async function playEpisode(id, { autostart = true } = {}) {
   if (state.queueIds.has(id)) { queueRemove(id, true); }
   updateNowPlaying();
   reportPlaying();
-  setStageMode(e.is_video ? 'big' : 'off');
+  // a started video is shown large; one restored at program start (paused) only in the small window, so that it does not cover the view
+  setStageMode(e.is_video ? (autostart ? 'big' : 'mini') : 'off');
   [el.back, el.fwd, el.play].forEach((b) => b.removeAttribute('disabled'));
   if (e.is_video) el.video.removeAttribute('disabled'); else el.video.setAttribute('disabled', '');
   if (autostart) media.play().catch((err) => toast(t('play.fail', { e: err.message || err })));
@@ -1085,11 +1185,16 @@ function togglePlay() {
 }
 // When the internet connection returns and playback had been interrupted, it resumes automatically
 window.addEventListener('online', () => { if (state.needsReload && state.wasPlaying) { state.wasPlaying = false; reloadSource(true); toast(t('play.restored')); } });
+// Title display of the player: a click on the episode title opens its details, a click on the podcast name opens the show page
+$('#np-title').onclick = () => { if (state.ep) openEpisode(state.ep.id); };
+$('#np-sub').onclick = () => { if (state.ep) { closeOverlay(); go({ name: 'show', id: state.ep.show_id }); } };
 // Updates title display, cover, system controls (media keys/lock screen) and the window title ('Podcast - Episode')
 function updateNowPlaying() {
   const e = state.ep;
   $('#np-title').textContent = e ? e.title : t('np.none');
   $('#np-sub').textContent = e ? e.show_title : ' ';
+  $('#np-title').classList.toggle('lnk', !!e); $('#np-sub').classList.toggle('lnk', !!e);
+  $('#np-title').title = e ? t('np.openEp') : ''; $('#np-sub').title = e ? t('np.openShow') : '';
   $('#stage-title').textContent = e ? e.title : '';
   const a = $('#np-art'); a.replaceChildren();
   if (e && (e.image_url || e.show_image)) a.append(coverImg(e.image_url || e.show_image));
@@ -1770,12 +1875,13 @@ function applyLang() {
 }
 // Stores a change in the main process and adopts the confirmed values
 async function saveSetting(patch) { SET = { ...SET, ...(await api.settings.set(patch)) }; }
-// Settings window with four tabs; changes take effect immediately:
+// Settings window with five tabs; changes take effect immediately:
 //   Interface: language, appearance (system/light/dark), button color
 //   Podcasts:  update interval, period of 'Latest episodes', update at startup, ask before unsubscribing, 'Discover' on/off, the podcasts hidden from 'Discover' (reset button, only while 'Discover' is on and there are any)
 //   Downloads: download folder and parallelism, delete downloads after playing
-//   Other:     skip distances, statistics, notifications
-// Open tab of the settings window ('ui' = interface, 'pod' = podcasts, 'dl' = downloads, 'misc' = other)
+//   Notifications: new episodes, finished downloads, next episode starts (plus a hint on the per-podcast switch in the info window)
+//   Other:     skip distances, statistics
+// Open tab of the settings window ('ui' = interface, 'pod' = podcasts, 'dl' = downloads, 'notify' = notifications, 'misc' = other)
 let settingsTab = 'ui';
 async function openSettings() {
   const hiddenN = await api.discover.blockedCount(); // podcasts the user excluded from 'Discover'
@@ -1790,7 +1896,7 @@ async function openSettings() {
     h('button', { class: v === SET.theme ? 'on' : '', onclick: async () => { await saveSetting({ theme: v }); openSettings(); } }, t(k))));
   // The settings are divided into tabs; settingsTab remembers the open tab (the window is rebuilt after many changes)
   const panel = (id, ...kids) => h('div', { class: 'set-panel' + (settingsTab === id ? '' : ' hidden'), 'data-tab': id }, kids);
-  const tabBar = h('div', { class: 'tabs', role: 'tablist' }, [['ui', 'set.tabUi'], ['pod', 'set.tabPodcasts'], ['dl', 'nav.downloads'], ['misc', 'set.tabMisc']].map(([id, key]) =>
+  const tabBar = h('div', { class: 'tabs', role: 'tablist' }, [['ui', 'set.tabUi'], ['pod', 'set.tabPodcasts'], ['dl', 'nav.downloads'], ['notify', 'set.notify'], ['misc', 'set.tabMisc']].map(([id, key]) =>
     h('button', { class: settingsTab === id ? 'on' : '', role: 'tab', onclick: (ev) => {
       settingsTab = id;
       tabBar.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === ev.currentTarget));
@@ -1829,15 +1935,16 @@ async function openSettings() {
         SET.downloadDir ? h('button', { class: 'btn sec sm', onclick: async () => { await saveSetting({ downloadDir: '' }); openSettings(); } }, t('flt.reset')) : null)),
       row(t('set.dlPar'), sel(SET.dlParallel, [1, 2, 3, 4, 5].map((n) => [n, String(n)]), (v) => saveSetting({ dlParallel: +v }))),
       h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.autoDeleteDl ? { checked: '' } : {}), onchange: (ev) => saveSetting({ autoDeleteDl: ev.target.checked }) }), t('set.autoDelete'))),
-    // Tab 'Other': skip distances, statistics and notifications
+    // Tab 'Notifications' (see the section 'Notifications'); each podcast can also be switched off in its info window
+    panel('notify',
+      ...[['notifyNew', 'set.notifyNew'], ['notifyDl', 'set.notifyDl'], ['notifyNext', 'set.notifyNext']].map(([k, key]) =>
+        h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET[k] !== false ? { checked: '' } : {}), onchange: (ev) => saveSetting({ [k]: ev.target.checked }) }), t(key))),
+      h('div', { class: 'set-hint' }, t('set.notifyHint', { m: t('sm.info').replace(/…$/, '') }))),
+    // Tab 'Other': skip distances and statistics
     panel('misc',
       row(t('set.skipBack'), sel(SET.skipBack, SKIP_OPTS.map((n) => [n, t('set.sec', { n })]), async (v) => { await saveSetting({ skipBack: +v }); updateSkipUI(); })),
       row(t('set.skipFwd'), sel(SET.skipFwd, SKIP_OPTS.map((n) => [n, t('set.sec', { n })]), async (v) => { await saveSetting({ skipFwd: +v }); updateSkipUI(); })),
-      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.stats !== false ? { checked: '' } : {}), onchange: async (ev) => { await saveSetting({ stats: ev.target.checked }); applyStatsUI(); } }), t('set.stats')),
-      // Notifications (see the section 'Notifications')
-      h('div', { class: 'set-h' }, t('set.notify')),
-      ...[['notifyNew', 'set.notifyNew'], ['notifyDl', 'set.notifyDl'], ['notifyNext', 'set.notifyNext']].map(([k, key]) =>
-        h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET[k] !== false ? { checked: '' } : {}), onchange: (ev) => saveSetting({ [k]: ev.target.checked }) }), t(key)))),
+      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.stats !== false ? { checked: '' } : {}), onchange: async (ev) => { await saveSetting({ stats: ev.target.checked }); applyStatsUI(); } }), t('set.stats'))),
     h('div', { class: 'set-ver' }, 'Podiverse ' + (SET.version || '')));
   overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
 }
