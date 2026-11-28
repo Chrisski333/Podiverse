@@ -19,7 +19,10 @@ contextBridge.exposeInMainWorld('podiverse', {
     search: inv('shows:search'),
   },
   search: { query: inv('search:query'), top: inv('search:top') },
-  eps: { count: inv('eps:count'), range: inv('eps:range'), get: inv('eps:get'), progress: inv('eps:progress'), setPlayed: inv('eps:setPlayed'), setSaved: inv('eps:setSaved'), setKeep: inv('eps:setKeep') },
+  eps: { count: inv('eps:count'), range: inv('eps:range'), get: inv('eps:get'), progress: inv('eps:progress'), setPlayed: inv('eps:setPlayed'), setSaved: inv('eps:setSaved'), setKeep: inv('eps:setKeep'),
+    extras: inv('eps:extras'), chapters: inv('eps:chapters'), transcript: inv('eps:transcript') },
+  people: { show: inv('people:show'), get: inv('people:get') },
+  update: { state: inv('update:state'), check: inv('update:check') },
   queue: { ids: inv('queue:ids'), add: inv('queue:add'), remove: inv('queue:remove'), clear: inv('queue:clear'), pop: inv('queue:pop') },
   dl: { start: inv('dl:start'), cancel: inv('dl:cancel'), remove: inv('dl:remove'), active: inv('dl:active'), openFolder: inv('dl:openFolder'), shows: inv('dl:shows'), playedCounts: inv('dl:playedCounts'), afterPlayed: inv('dl:afterPlayed'), usage: inv('dl:usage') },
   opml: { pick: inv('opml:pick'), analyze: inv('opml:analyze'), retry: inv('opml:retry'), cancel: inv('opml:cancel'), run: inv('opml:run'), export: inv('opml:export') },
@@ -37,7 +40,7 @@ contextBridge.exposeInMainWorld('podiverse', {
   openExternal: inv('open:external'),
   // Receive events from the main process. Only the channels listed here are allowed. Returns: function to unsubscribe.
   on(channel, cb) {
-    if (!['data:changed', 'dl:state', 'dl:progress', 'refresh:state', 'opml:progress', 'menu:cmd', 'art:resize', 'notify:new', 'sync:status', 'sync:applied', 'settings:changed'].includes(channel)) return () => {};
+    if (!['data:changed', 'dl:state', 'dl:progress', 'refresh:state', 'opml:progress', 'menu:cmd', 'art:resize', 'notify:new', 'sync:status', 'sync:applied', 'settings:changed', 'update:state'].includes(channel)) return () => {};
     const f = (_e, d) => cb(d);
     ipcRenderer.on(channel, f);
     return () => ipcRenderer.removeListener(channel, f);

@@ -21,6 +21,8 @@
     <nav id="nav"></nav>
     <!-- Bottom functions: update progress, refresh all, statistics, add a feed by its URL, OPML import/export -->
     <div class="side-foot">
+      <!-- Notice of a new version of Podiverse (link to the release page, filled by app.js) -->
+      <button class="link upd hidden" id="update-state"></button>
       <div id="refresh-state"></div>
       <!-- Hint while an OPML import is still running in the background (filled by app.js) -->
       <div id="import-state"></div>
@@ -34,6 +36,8 @@
 
   <!-- Main area: app.js builds the respective view here -->
   <main id="main"></main>
+  <!-- Side panel on the right with the chapters and the transcript of an episode (filled by app.js, see 'Chapters, transcript, people') -->
+  <aside id="panel"></aside>
   <!-- Bar at the top of the main area (like Apple Podcasts): once the view is scrolled it gets a translucent, blurred background and shows
        the title of the view; the gear on its right opens the settings (the icon is inserted by app.js). Placed by app.js (placeTopbar). -->
   <header id="topbar"><div id="topbar-title"></div><button id="btn-settings" class="icon-btn" data-title="settings"></button></header>
@@ -62,16 +66,20 @@
       <div class="np-art" id="np-art"></div>
       <div class="np-body">
         <div class="np-title" id="np-title"></div>
-        <div class="np-sub" id="np-sub">&nbsp;</div>
+        <!-- podcast (link to the show page) and the current chapter (opens the chapter list) -->
+        <div class="np-subline"><span class="np-sub" id="np-sub">&nbsp;</span><span class="np-chap" id="np-chap"></span></div>
         <div class="np-scrub">
           <span id="t-cur">0:00</span>
-          <input id="scrub" type="range" min="0" max="1000" value="0" step="1">
+          <!-- progress slider with the chapter marks on top of it -->
+          <span class="scrub-wrap"><input id="scrub" type="range" min="0" max="1000" value="0" step="1"><span id="scrub-marks"></span></span>
           <span id="t-rem">0:00</span>
         </div>
       </div>
     </div>
     <div class="p-right">
       <button id="p-speed" data-title="p.speed">1×</button>
+      <button id="p-chap" class="icon-btn" data-title="p.chapters"></button>
+      <button id="p-trans" class="icon-btn" data-title="p.transcript"></button>
       <button id="p-sleep" class="icon-btn" data-title="p.sleep"></button>
       <button id="p-video" class="icon-btn" data-title="p.video"></button>
       <button id="p-queue" class="icon-btn" data-title="p.queue"></button>

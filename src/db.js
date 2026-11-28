@@ -124,6 +124,30 @@ CREATE TABLE IF NOT EXISTS queue(
   episode_id INTEGER NOT NULL UNIQUE REFERENCES episodes(id) ON DELETE CASCADE
 );
 
+-- People of shows and episodes (Podcasting 2.0 <podcast:person>): hosts, guests, ... episode_id NULL = person of the whole show.
+-- name_key = name in lower case without surrounding spaces (the same person in different podcasts is found by it).
+CREATE TABLE IF NOT EXISTS people(
+  id INTEGER PRIMARY KEY,
+  show_id INTEGER NOT NULL REFERENCES shows(id) ON DELETE CASCADE,
+  episode_id INTEGER REFERENCES episodes(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  name_key TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'host',
+  grp TEXT NOT NULL DEFAULT '',
+  img TEXT,
+  href TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_people_key ON people(name_key);
+CREATE INDEX IF NOT EXISTS idx_people_show ON people(show_id);
+CREATE INDEX IF NOT EXISTS idx_people_ep ON people(episode_id) WHERE episode_id IS NOT NULL;
+
+-- Loaded chapter and transcript files, already read (see extras.js): address -> JSON of the result, time of loading
+CREATE TABLE IF NOT EXISTS ext_cache(
+  url TEXT PRIMARY KEY,
+  data TEXT NOT NULL,
+  fetched_at INTEGER NOT NULL
+);
+
 -- Values of the synchronisation across devices (see sync.js): 'queue_ts' = time of the last change of the queue,
 -- 'dirty' = time of the last change of any synchronised value (the sync writes its file after such a change)
 CREATE TABLE IF NOT EXISTS sync_meta(
@@ -172,7 +196,9 @@ function open(file) {
     const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
     for (const [name, def] of cols) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
   };
-  addCols('episodes', [['dl_keep', 'INTEGER NOT NULL DEFAULT 0']]);
+  // chapters_url = address of the chapter file (Podcasting 2.0), chapters_inline = chapters given in the feed (Podlove, JSON
+  // [{ start, title, url, img }]), transcripts = transcript files (JSON [{ url, type, lang, rel }]) - see extras.js
+  addCols('episodes', [['dl_keep', 'INTEGER NOT NULL DEFAULT 0'], ['chapters_url', 'TEXT'], ['chapters_inline', 'TEXT'], ['transcripts', 'TEXT']]);
   addCols('shows', [['fail_count', 'INTEGER NOT NULL DEFAULT 0'], ['first_fail', 'INTEGER'], ['last_fail', 'INTEGER'], ['last_error', 'TEXT'], ['fail_perm', 'INTEGER NOT NULL DEFAULT 0'],
     ['feed_hash', 'TEXT'], ['notify', 'INTEGER NOT NULL DEFAULT 1']]);
   // Time stamps of the synchronisation (see SYNC_FIELDS). Values that already differ from the default get a time stamp when the columns are added
@@ -257,6 +283,8 @@ function scope(sc) {
     case 'latest': where.push('s.subscribed = 1'); if (sc.since > 0) { where.push('e.pub_date >= ?'); params.push(sc.since); } break;
     case 'downloads': where.push('e.dl_state IS NOT NULL'); order = "(e.dl_state = 'done'), " + (DL_SORTS[sc.sort] || DL_SORTS.dlDesc) + ', e.id'; break;
     case 'saved': where.push('e.saved = 1'); order = 'e.saved_at DESC'; break;
+    // episodes in which a person appears (sc.person = name_key, see the table people)
+    case 'person': where.push('e.id IN (SELECT episode_id FROM people WHERE name_key = ? AND episode_id IS NOT NULL)'); params.push(String(sc.person || '')); break;
     // (the queue drives the query - CROSS JOIN fixes the order; otherwise SQLite may scan all episodes and look each one up in the queue,
     // which with a search text took 0.4 s instead of under 1 ms in a library of 300,000 episodes)
     case 'queue': from = 'FROM queue q CROSS JOIN episodes e ON e.id = q.episode_id JOIN shows s ON s.id = e.show_id'; order = 'q.ord'; break;

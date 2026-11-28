@@ -78,6 +78,18 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   last 30 days), not heard in a while, "because you like <category>" (other podcasts of your most listened categories), "new in <language>"
   (only with subscriptions in several languages, for languages with at least 5 podcasts, ranked by your listening habits), available offline,
   for a short break (< 20 min), for the long haul (> 1 hour); without a listening history "new in your subscriptions"
+- **Chapters**: from the feed (Podlove `<psc:chapters>`), the chapter file of `<podcast:chapters>` (Podcasting 2.0) or the chapter marks
+  (ID3 CHAP) of MP3 files (read from the downloaded file or the first bytes on the server). The player shows the current chapter after the
+  podcast name and marks the chapters on the progress slider; the chapter list (button in the player or in the episode details) jumps to
+  a chapter.
+- **Transcripts** (`<podcast:transcript>`: JSON, WebVTT, SRT, HTML, text): shown in the side panel, follow the playback (current section
+  marked and kept in view), searchable, a click plays from there; word-by-word files are joined into readable sections. Chapter and
+  transcript files are loaded only when needed and kept for 30 days (`src/extras.js`).
+- **People** (`<podcast:person>`): hosts on the show page, hosts and guests in the episode details; a click opens the person with their
+  podcasts and the episodes in which they appear.
+- **Update notice**: looks for a newer release on GitHub (after the start and once a day, can be switched off; "Check now" in the
+  settings, tab "Other") and shows a link to the release page at the bottom of the sidebar. Nothing is downloaded or installed. Needs
+  release information that can be read without signing in (a public repository).
 - **Top bar**: once a view is scrolled, a translucent, blurred bar (light or dark) shows the title of the view; the gear for the settings
   sits in it.
 - **Player**: configurable skip buttons (5-120 s), speed 0.25-2x (capsule button of fixed size, as high as the other player buttons), sleep timer (including "end of episode"), volume, media keys,
@@ -147,6 +159,7 @@ Inside `Downloads/` (or the chosen download folder) the episodes are stored as `
 ```
 src/main.js        main process: window, IPC, downloads, statistics, OPML, protocols; hands out update jobs
 src/updater.js     update process: updates/subscribes podcasts (separate process)
+src/extras.js      chapters and transcripts: loading (with cache), reading (JSON, ID3, WebVTT, SRT, HTML)
 src/sync.js        synchronisation across devices through a shared folder (runs in the update process)
 src/feeds.js       loading and storing feeds (network, encoding, database, duplicates, moved/unreachable feeds)
 src/feedparse.js   reading and repairing feeds and OPML files

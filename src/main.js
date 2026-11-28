@@ -22,6 +22,7 @@ const { Worker } = require('worker_threads');
 const DB = require('./db');
 const Home = require('./home');
 const Feeds = require('./feeds');
+const Extras = require('./extras');
 
 // Register the custom URL schemes (must happen before the 'ready' event):
 //   podiverse-media://  serves downloaded episodes (with Range support so that seeking works)
@@ -69,12 +70,13 @@ const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
 // confirmUnsub = ask before unsubscribing from a podcast, latestRange = period of the 'Latest episodes' view (see LATEST_RANGES), lastRefresh = time of the last full update (used for the interval),
 // prevRefresh = time of the full update before it (start of the period 'since the last update'),
 // syncDir = folder of the synchronisation across devices ('' = off, see sync.js), deviceId = random id of this device for the synchronisation,
-// syncSettings = also synchronise the settings of SYNCED_SETTINGS, setTs = time stamps of their last change { key: ms }
-const DEFAULTS = { syncDir: '', deviceId: '', syncSettings: false, setTs: {}, notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
+// syncSettings = also synchronise the settings of SYNCED_SETTINGS, setTs = time stamps of their last change { key: ms },
+// updateCheck = look for a new version of Podiverse (see the section 'Update notice'), updateLast = time of the last automatic check
+const DEFAULTS = { syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
 // Settings that are synchronised across devices if syncSettings is on. Not synchronised are the ones that belong to a device: folders
 // (downloads, synchronisation), parallel downloads (depends on the connection), the device id and the times of the last updates.
 const SYNCED_SETTINGS = ['lang', 'theme', 'accent', 'accentChosen', 'skipBack', 'skipFwd', 'interval', 'onStart', 'autoDeleteDl', 'discoverOn',
-  'latestRange', 'confirmUnsub', 'notifyNew', 'notifyDl', 'notifyNext', 'stats'];
+  'latestRange', 'confirmUnsub', 'notifyNew', 'notifyDl', 'notifyNext', 'stats', 'updateCheck'];
 // Current settings in memory (saved to settings.json on every change)
 let settings = { ...DEFAULTS, setTs: {} };
 // Path of the settings file inside the data folder
@@ -118,6 +120,8 @@ function setSettings(p, save = true, opts = {}) {
   if (typeof p.syncDir === 'string' && p.syncDir.length < 1000 && (p.syncDir === '' || path.isAbsolute(p.syncDir))) settings.syncDir = p.syncDir;
   if (typeof p.deviceId === 'string' && /^[0-9a-f]{32}$/.test(p.deviceId)) settings.deviceId = p.deviceId;
   if (typeof p.syncSettings === 'boolean') settings.syncSettings = p.syncSettings;
+  if (typeof p.updateCheck === 'boolean') settings.updateCheck = p.updateCheck;
+  if (Number.isFinite(p.updateLast)) settings.updateLast = p.updateLast;
   const changed = SYNCED_SETTINGS.filter((k) => settings[k] !== before[k]);
   for (const k of changed) settings.setTs[k] = opts.ts && Number.isFinite(opts.ts[k]) ? opts.ts[k] : Date.now();
   if (save && (changed.length || settings.syncSettings !== syncWas)) syncPushSettings();
@@ -137,7 +141,7 @@ function applyTheme() {
 }
 // Settings that are passed on to the UI (including the system languages for automatic language detection, and the program version)
 const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'teal', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn, latestRange: settings.latestRange, confirmUnsub: settings.confirmUnsub,
-  notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext, syncDir: settings.syncDir, syncSettings: settings.syncSettings,
+  notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext, syncDir: settings.syncDir, syncSettings: settings.syncSettings, updateCheck: settings.updateCheck,
   systemLangs: [...app.getPreferredSystemLanguages(), app.getLocale()], version: app.getVersion() });
 // Start time of the program (for the delayed catch-up update)
 const STARTED = Date.now();
@@ -254,6 +258,8 @@ function parseInWorker(xml, outlines = false, prevHash = null) {
 // (updating, subscribing, resetting information) runs in the update process (see the section 'Update process' below).
 const F = Feeds.create({ db: () => db, userAgent: UA, readFeed: (text, prev) => parseInWorker(text, false, prev) });
 const { fetchFeed, parseEdits, catsOf, normUrl, findSubscribedByUrl, findSubscribedByName, dupResult, isDead } = F;
+// Chapters and transcripts (see extras.js)
+const X = Extras.create({ db: () => db, fetch: (url, opts) => fetchWithTimeout(url, opts), userAgent: UA });
 
 // Feeds that were downloaded but could not be read (the last 5, address -> text exactly as received). The 'Add feed' window offers to
 // save such a feed to a file (feed:saveDebug) so that the defect can be analysed. The update process reports them ('unreadable').
@@ -314,6 +320,38 @@ function flushNewEpisodes() {
   if (newEps.length && settings.notifyNew) send('notify:new', newEps);
   newEps = [];
 }
+/* ---------- Update notice ---------- */
+// Looks for a newer version among the releases of the GitHub repository UPDATE_REPO (the build publishes every version there, see
+// .github/workflows/build.yml): automatically 15 seconds after the start and then once a day (setting updateCheck), and on request
+// ('Check now' in the settings). Only the public release information is requested - nothing about the user is sent. A newer version is
+// passed to the UI ('update:state'), which shows a notice with a link to the release page; nothing is downloaded or installed.
+// Result: { state: 'new' | 'current' | 'error', version, url, error }.
+const UPDATE_REPO = 'Chrisski333/Podiverse';
+let updateInfo = null;
+// Compares versions 'x.y.z' (a 'v' in front is ignored): > 0 if a is newer
+const cmpVersion = (a, b) => { const p = (v) => String(v).replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0); const x = p(a), y = p(b); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
+async function checkUpdate() {
+  try {
+    const res = await fetchWithTimeout(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, { headers: { 'User-Agent': UA, Accept: 'application/vnd.github+json' } }, 15000);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const j = await res.json();
+    const version = String(j.tag_name || '').replace(/^v/i, '');
+    const url = /^https:\/\/github\.com\//.test(j.html_url || '') ? j.html_url : `https://github.com/${UPDATE_REPO}/releases/latest`;
+    updateInfo = { state: cmpVersion(version, app.getVersion()) > 0 ? 'new' : 'current', version, url };
+  } catch (e) {
+    updateInfo = { state: 'error', error: String((e && e.message) || e) };
+  }
+  if (updateInfo.state === 'new') send('update:state', updateInfo);
+  return updateInfo;
+}
+// Automatic check: once after the start, then once a day
+function updateTick() {
+  if (!settings.updateCheck) return;
+  if (updateInfo && Date.now() - settings.updateLast < 864e5 - 60e3) return;
+  setSettings({ updateLast: Date.now() });
+  checkUpdate();
+}
+
 /* ---------- Synchronisation across devices ---------- */
 // Runs in the update process (see sync.js); the main process chooses the folder, passes the configuration on and reacts to changes.
 // The files go into the sub folder SYNC_SUB of the chosen folder (unless the chosen folder is that sub folder already).
@@ -1143,6 +1181,33 @@ function registerIpc() {
   // Episode lists (count and sections, see scope() in db.js): with a search text in the worker thread, otherwise here (fast with the indexes)
   handle('eps:count', (sc) => { const s = withSince(sc); return s && s.q ? query('count', { sc: s }, () => DB.count(db, s)) : DB.count(db, s); });
   handle('eps:range', (sc, off, lim) => { const s = withSince(sc); return s && s.q ? query('range', { sc: s, off, lim }, () => DB.range(db, s, off, lim)) : DB.range(db, s, off, lim); });
+  // Chapters, transcripts and people of an episode (see extras.js; the people of the episode, otherwise the ones of its show).
+  // extras: what exists, without loading anything; chapters/transcript: load (or take from the cache) and read
+  handle('eps:extras', (id) => {
+    const e = get('SELECT id, show_id, audio_url, mime, is_video, chapters_url, chapters_inline, transcripts FROM episodes WHERE id=?', id); if (!e) return null;
+    let tr = []; try { tr = JSON.parse(e.transcripts || '[]'); } catch {}
+    let people = all('SELECT DISTINCT name, name_key, role, img, href FROM people WHERE episode_id=? ORDER BY id', id);
+    if (!people.length) people = all('SELECT DISTINCT name, name_key, role, img, href FROM people WHERE show_id=? AND episode_id IS NULL ORDER BY id', e.show_id);
+    return { chapters: !!(e.chapters_inline || e.chapters_url), maybeChapters: !e.is_video && (/mpeg|mp3/i.test(e.mime || '') || /\.mp3(\?|$)/i.test(e.audio_url || '')), transcript: tr.length > 0, people };
+  });
+  handle('eps:chapters', (id) => X.chapters(id));
+  handle('eps:transcript', (id) => X.transcript(id));
+  // People: the ones of a show (whole show), and one person with the shows and the number of episodes in which they appear
+  handle('people:show', (id) => all('SELECT name, name_key, role, img, href FROM people WHERE show_id=? AND episode_id IS NULL GROUP BY name_key, role ORDER BY id', id));
+  handle('people:get', (key) => {
+    const k = String(key || '').trim().toLowerCase();
+    const rows = all('SELECT name, role, img, href, show_id, episode_id FROM people WHERE name_key=?', k);
+    if (!rows.length) return null;
+    const pick = (f) => (rows.find((r) => r[f]) || {})[f] || null;
+    const showIds = [...new Set(rows.map((r) => r.show_id))];
+    const shows = all(`SELECT id, title, author, image_url, subscribed FROM shows WHERE id IN (${showIds.map(() => '?').join(',')}) ORDER BY subscribed DESC, title COLLATE NOCASE`, ...showIds)
+      .map((s) => ({ ...s, host: rows.some((r) => r.show_id === s.id && r.episode_id === null) }));
+    return { name: rows[0].name, key: k, img: pick('img'), href: pick('href'), roles: [...new Set(rows.map((r) => r.role))], shows,
+      episodes: new Set(rows.filter((r) => r.episode_id).map((r) => r.episode_id)).size };
+  });
+  // Update notice: current state, check now
+  handle('update:state', () => updateInfo);
+  handle('update:check', () => checkUpdate());
   // One episode with details of its show
   handle('eps:get', (id) => get(`SELECT e.*, s.title AS show_title, s.image_url AS show_image, s.author AS show_author
     FROM episodes e JOIN shows s ON s.id=e.show_id WHERE e.id=?`, id));
@@ -1364,6 +1429,7 @@ app.whenReady().then(async () => {
     } catch { /* folder missing */ }
   }
   run("UPDATE episodes SET dl_state=NULL WHERE dl_state IN ('queued','downloading')");
+  X.cleanup(); // old chapter/transcript files
   // (with the synchronisation on, shows that were unsubscribed are kept: their row records the unsubscription for the other devices)
   run(`DELETE FROM shows WHERE subscribed=0 AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.show_id=shows.id AND
        (e.saved=1 OR e.dl_state IS NOT NULL OR e.position>0 OR e.played=1 OR e.id IN (SELECT episode_id FROM queue)))
@@ -1406,6 +1472,8 @@ app.whenReady().then(async () => {
   // After startup update all podcasts (if enabled) - after 2 seconds, once the start view has been built; afterwards a timer checks every
   // minute whether the interval has elapsed
   setTimeout(() => { if (settings.onStart) refreshAll(false, { startup: true }); }, 2000);
+  // Update notice: first check 15 seconds after the start, then every hour whether a day has passed
+  setTimeout(updateTick, 15000); setInterval(updateTick, 3600e3);
   // The synchronisation starts together with it (it runs in the update process)
   setTimeout(() => { if (settings.syncDir) syncConfigure(); }, 2000);
   setInterval(autoRefreshTick, 60e3);

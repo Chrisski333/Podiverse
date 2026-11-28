@@ -78,6 +78,7 @@ function create(ctx) {
   //   - If the show (same feed URL) does not exist yet, it is created.
   //   - Fields manually changed by the user (see user_edits) are NOT overwritten with feed values ('keep').
   //   - Episodes are inserted/updated via UPSERT (unique by show_id + guid); playback position and downloads are preserved.
+  //   - The people of the show and its episodes (table people) are replaced as a whole.
   // Returns: { showId, newIds } - newIds are the ids of newly added episodes (for automatic downloads).
   function applyFeed(feedUrl, parsed, meta, { subscribe } = {}) {
     const db = ctx.db();
@@ -103,14 +104,30 @@ function create(ctx) {
           show.isVideo, sub, sub, now, now, DB.n(meta.etag), DB.n(meta.lm), row.id);
       // Remember the highest episode id so that newly inserted episodes can be recognised afterwards
       const before = db.prepare('SELECT COALESCE(MAX(id),0) AS m FROM episodes').get().m;
-      const ins = db.prepare(`INSERT INTO episodes(show_id,guid,title,snippet,description,pub_date,duration,audio_url,mime,is_video,image_url,season,episode_no)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+      const ins = db.prepare(`INSERT INTO episodes(show_id,guid,title,snippet,description,pub_date,duration,audio_url,mime,is_video,image_url,season,episode_no,
+          chapters_url,chapters_inline,transcripts)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(show_id,guid) DO UPDATE SET title=excluded.title, snippet=excluded.snippet, description=excluded.description,
           audio_url=excluded.audio_url, mime=excluded.mime, is_video=excluded.is_video,
-          duration=CASE WHEN excluded.duration>0 THEN excluded.duration ELSE duration END
-        WHERE title<>excluded.title OR audio_url<>excluded.audio_url OR description<>excluded.description`);
+          duration=CASE WHEN excluded.duration>0 THEN excluded.duration ELSE duration END,
+          chapters_url=excluded.chapters_url, chapters_inline=excluded.chapters_inline, transcripts=excluded.transcripts
+        WHERE title<>excluded.title OR audio_url<>excluded.audio_url OR description<>excluded.description
+          OR chapters_url IS NOT excluded.chapters_url OR chapters_inline IS NOT excluded.chapters_inline OR transcripts IS NOT excluded.transcripts`);
+      const json = (v) => (v && v.length ? JSON.stringify(v) : null);
       for (const e of episodes) {
-        ins.run(row.id, e.guid, e.title, e.snippet, e.description, e.pub, e.duration, e.url, DB.n(e.mime), e.isVideo, DB.n(e.image), DB.n(e.season), DB.n(e.episodeNo));
+        ins.run(row.id, e.guid, e.title, e.snippet, e.description, e.pub, e.duration, e.url, DB.n(e.mime), e.isVideo, DB.n(e.image), DB.n(e.season), DB.n(e.episodeNo),
+          DB.n(e.chaptersUrl), json(e.chapters), json(e.transcripts));
+      }
+      // People (hosts, guests, ...) of the show and its episodes: replaced as a whole with every change of the feed
+      db.prepare('DELETE FROM people WHERE show_id=?').run(row.id);
+      const insP = db.prepare('INSERT INTO people(show_id, episode_id, name, name_key, role, grp, img, href) VALUES(?,?,?,?,?,?,?,?)');
+      const addP = (epId, p) => insP.run(row.id, epId, p.name, p.name.trim().toLowerCase(), p.role || 'host', p.group || '', DB.n(p.img), DB.n(p.href));
+      for (const p of show.persons || []) addP(null, p);
+      const epIdOf = db.prepare('SELECT id FROM episodes WHERE show_id=? AND guid=?');
+      for (const e of episodes) {
+        if (!e.persons || !e.persons.length) continue;
+        const r = epIdOf.get(row.id, e.guid);
+        if (r) for (const p of e.persons) addP(r.id, p);
       }
       const newIds = db.prepare('SELECT id FROM episodes WHERE show_id=? AND id>?').all(row.id, before).map((r) => r.id);
       return { showId: row.id, newIds };

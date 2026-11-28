@@ -39,6 +39,11 @@ svg { display: block; }
 
 /* Overall layout: grid of sidebar (240 px) + main area and below it the player (84 px) */
 #app { display: grid; grid-template-columns: 240px 1fr; grid-template-rows: 1fr 84px; height: 100vh; }
+/* Side panel with chapters / transcript: a third column right of the main area while open */
+.panel-open #app { grid-template-columns: 240px 1fr 360px; }
+#panel { display: none; grid-column: 3; grid-row: 1; flex-direction: column; min-height: 0; background: var(--bg); border-left: 1px solid var(--line); }
+.panel-open #panel { display: flex; }
+.panel-open #stage.big { right: 360px; }
 /* Sidebar with search, navigation and functions at the bottom */
 #sidebar { grid-row: 1 / 2; background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 14px 12px; overflow: hidden; }
 /* macOS: the free area at the top of the sidebar is used to drag the window */
@@ -203,7 +208,7 @@ h2.sec { font-size: 19px; margin: 26px 0 12px; display: flex; align-items: cente
 #toast.show { opacity: 1; }
 
 /* Player bar at the bottom: controls on the left, title/progress in the middle, speed, timer, video, queue, volume on the right */
-#player { grid-column: 1 / 3; grid-row: 2; background: var(--player); border-top: 1px solid var(--line); backdrop-filter: blur(30px); display: grid; grid-template-columns: 1fr minmax(380px, 560px) 1fr; align-items: center; padding: 0 18px; gap: 12px; z-index: 5; }
+#player { grid-column: 1 / -1; grid-row: 2; background: var(--player); border-top: 1px solid var(--line); backdrop-filter: blur(30px); display: grid; grid-template-columns: 1fr minmax(380px, 560px) 1fr; align-items: center; padding: 0 18px; gap: 12px; z-index: 5; }
 .p-left, .p-right { display: flex; align-items: center; gap: 6px; }
 .p-right { justify-content: flex-end; }
 .icon-btn { color: var(--fg); }
@@ -218,13 +223,22 @@ h2.sec { font-size: 19px; margin: 26px 0 12px; display: flex; align-items: cente
 .np-art { width: 48px; height: 48px; border-radius: var(--radius); flex: none; overflow: hidden; position: relative; }
 .np-body { flex: 1; min-width: 0; }
 .np-title { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.np-sub { font-size: 12px; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Line below the title: podcast name and, after a dot, the current chapter (both shortened with … when too long; the chapter yields first) */
+.np-subline { display: flex; min-width: 0; font-size: 12px; color: var(--fg2); white-space: nowrap; }
+.np-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 40px; }
+.np-chap { overflow: hidden; text-overflow: ellipsis; flex: 0 1000 auto; min-width: 0; cursor: pointer; }
+.np-chap:not(:empty)::before { content: '\00a0·\00a0'; }
+.np-chap:hover { color: var(--fg); }
 /* Links in text: episode title / podcast in the player, publisher / category on a show page (only as wide as their text) */
 .np-title.lnk, .np-sub.lnk { width: fit-content; max-width: 100%; }
 .lnk { cursor: pointer; }
 .lnk:hover { text-decoration: underline; }
 .np-scrub { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--fg2); font-variant-numeric: tabular-nums; margin-top: 1px; }
-.np-scrub input { flex: 1; }
+.np-scrub .scrub-wrap { flex: 1; position: relative; display: flex; align-items: center; min-width: 0; }
+.np-scrub input { flex: 1; width: 100%; }
+/* Chapter marks: thin gaps in the progress track at the start of every chapter */
+#scrub-marks { position: absolute; left: 0; right: 0; top: 50%; height: 4px; margin-top: -2px; pointer-events: none; }
+#scrub-marks i { position: absolute; top: 0; width: 2px; height: 4px; margin-left: -1px; background: var(--player); }
 /* Custom look of the sliders (progress, volume): thin track with a filled part (--v), the handle appears on hover */
 input[type=range] { -webkit-appearance: none; appearance: none; height: 14px; background: transparent; cursor: pointer; margin: 0; --v: 0%; }
 input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--fg2) var(--v), var(--track) var(--v)); }
@@ -261,7 +275,7 @@ input[type=range]:hover::-webkit-slider-thumb { opacity: 1; }
 
 /* Narrow windows: hide the volume / shrink the sidebar */
 @media (max-width: 1050px) { #vol, #ico-vol { display: none; } #player { grid-template-columns: auto 1fr auto; } }
-@media (max-width: 820px) { #app { grid-template-columns: 200px 1fr; } #stage.big { left: 200px; } .show-head .cover { width: 150px; } }
+@media (max-width: 820px) { #app { grid-template-columns: 200px 1fr; } .panel-open #app { grid-template-columns: 200px 1fr 300px; } .panel-open #stage.big { right: 300px; } #stage.big { left: 200px; } .show-head .cover { width: 150px; } }
 
 /* Top bar of the main area (left/width set by app.js: exactly over the main area without its scroll bar). At the top of a view it is
    invisible except for the gear and lets clicks through; once scrolled (.scrolled) it gets the translucent background with blur and a
@@ -420,3 +434,49 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 .sync-state.err { color: #d33; }
 /* Explanation below the options of a settings tab */
 .set-hint { color: var(--fg2); font-size: 12.5px; padding-top: 12px; margin-top: 8px; border-top: 1px solid var(--line); }
+
+/* ---- Side panel: chapters and transcript (see 'Chapters, transcript, people' in app.js) ---- */
+.pn-head { display: flex; align-items: center; gap: 8px; padding: 10px 10px 0 14px; }
+.mac .pn-head { padding-top: 30px; }
+.pn-head .tabs { flex: 1; margin: 0; border: 0; }
+.pn-ep { padding: 6px 16px 10px; font-size: 12.5px; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid var(--line); }
+.pn-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.empty.sm { padding: 30px 16px; font-size: 13px; }
+.ch-list { overflow-y: auto; padding: 6px; }
+.ch-i { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--radius); cursor: pointer; font-size: 13px; }
+.ch-i:hover { background: var(--hover); }
+.ch-i.on { background: var(--card); font-weight: 600; }
+.ch-i.on .ch-time { color: var(--accent); }
+.ch-img { width: 36px; height: 36px; flex: none; border-radius: 4px; overflow: hidden; }
+.ch-img img { width: 100%; height: 100%; object-fit: cover; }
+.ch-t { flex: 1; min-width: 0; }
+.ch-time { color: var(--fg2); font-variant-numeric: tabular-nums; font-size: 12px; }
+.tr-bar { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.tr-search { flex: 1; }
+.tr-count { font-size: 12px; color: var(--fg2); white-space: nowrap; }
+.tr-note { font-size: 12px; color: var(--fg2); padding: 8px 16px 0; }
+.tr-list { overflow-y: auto; padding: 6px 8px 20px; }
+.tr-seg { padding: 6px 8px; border-radius: var(--radius); font-size: 13.5px; line-height: 1.5; color: var(--fg2); }
+.tr-seg.timed { cursor: pointer; }
+.tr-seg.timed:hover { background: var(--hover); }
+.tr-seg.on { color: var(--fg); background: var(--card); }
+.tr-sp { font-weight: 600; color: var(--fg); font-size: 12.5px; margin: 6px 0 2px; }
+.tr-time { font-size: 11px; color: var(--fg2); font-variant-numeric: tabular-nums; margin-right: 8px; }
+.tr-seg mark { background: rgba(255, 214, 10, .45); color: inherit; border-radius: 2px; }
+.tr-seg mark.cur { background: rgba(255, 159, 10, .85); }
+/* ---- People: chips (show page, episode details) and the person view ---- */
+.people { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.person { display: flex; align-items: center; gap: 8px; padding: 4px 12px 4px 4px; border-radius: 22px; background: var(--card); text-align: left; max-width: 260px; }
+.person:hover { filter: brightness(.96); }
+.av { width: 32px; height: 32px; border-radius: 50%; overflow: hidden; flex: none; background: var(--fill); color: #fff; display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+.av img { width: 100%; height: 100%; object-fit: cover; }
+.av.big { width: 120px; height: 120px; font-size: 40px; }
+.pt { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+.pn { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pr { font-size: 11.5px; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.person-head { display: flex; align-items: center; gap: 24px; margin: 6px 0 26px; }
+.person-head h1 { font-size: 28px; margin: 0 0 4px; }
+.person-head .sub { color: var(--fg2); }
+.person-shows { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 20px 18px; }
+/* Notice of a new version at the bottom of the sidebar */
+.link.upd { color: var(--accent); font-weight: 600; }

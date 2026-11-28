@@ -47,6 +47,43 @@ function decodeEntities(s) {
     .replace(/&([A-Za-z]+[0-9]*);/g, (m, n) => (n !== 'amp' && ENTITIES[n] !== undefined ? ENTITIES[n] : m)).replace(/&amp;/g, '&');
 }
 
+// A node that may occur once or several times as a list
+const list = (v) => (v == null ? [] : Array.isArray(v) ? v : [v]);
+// A web address (http/https) or null
+const webUrl = (u) => (typeof u === 'string' && /^https?:\/\/\S+$/i.test(u.trim()) ? u.trim().slice(0, 2000) : null);
+// Point in time in seconds with fractions: '3600', '12.5', 'MM:SS(.mmm)', 'HH:MM:SS(.mmm)'; NaN if not readable
+function parseTime(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (!/^\d+(:\d+){0,2}(\.\d+)?$/.test(s)) return NaN;
+  return s.split(':').reduce((sec, p) => sec * 60 + parseFloat(p), 0);
+}
+// Podcasting 2.0 and Podlove extras of a channel or item:
+//   persons      <podcast:person role group img href>Name</podcast:person>  -> [{ name, role, group, img, href }]
+//   transcripts  <podcast:transcript url type language rel/>                -> [{ url, type, lang, rel }]
+//   chapters     <podcast:chapters url type/> (JSON file, loaded when needed) -> chaptersUrl,
+//                <psc:chapters><psc:chapter start title href image/></psc:chapters> (Podlove, inside the feed) -> chapters [{ start, title, url, img }]
+function persons(node) {
+  return list(node['podcast:person']).map((p) => ({
+    name: stripTags(txt(p)).slice(0, 200),
+    role: String(attr(p, 'role') || 'host').trim().toLowerCase().slice(0, 40),
+    group: String(attr(p, 'group') || '').trim().toLowerCase().slice(0, 40),
+    img: webUrl(attr(p, 'img')), href: webUrl(attr(p, 'href')),
+  })).filter((p) => p.name).slice(0, 50);
+}
+function transcripts(it) {
+  return list(it['podcast:transcript']).map((t) => ({
+    url: webUrl(attr(t, 'url')), type: String(attr(t, 'type') || '').trim().toLowerCase().slice(0, 60),
+    lang: String(attr(t, 'language') || '').trim().toLowerCase().slice(0, 20), rel: String(attr(t, 'rel') || '').trim().toLowerCase().slice(0, 20),
+  })).filter((t) => t.url).slice(0, 8);
+}
+function pscChapters(it) {
+  const node = list(it['psc:chapters'])[0];
+  if (!node || typeof node !== 'object') return null;
+  const chs = list(node['psc:chapter']).map((c) => ({ start: parseTime(attr(c, 'start')), title: stripTags(String(attr(c, 'title') || '')).slice(0, 300), url: webUrl(attr(c, 'href')), img: webUrl(attr(c, 'image')) }))
+    .filter((c) => Number.isFinite(c.start)).slice(0, 500);
+  return chs.length ? chs : null;
+}
+
 // Duration from the feed in seconds: supports '3600', '3600.5' as well as 'MM:SS' and 'HH:MM:SS'
 function parseDuration(v) {
   const s = txt(v).trim();
@@ -217,6 +254,7 @@ function readFeed(doc) {
     language: String(txt(channel.language) || '').trim().toLowerCase().split(/[-_]/)[0].slice(0, 8),
     // new address announced by the podcaster when the feed moves (main.js adopts it, see refreshShow)
     newFeedUrl: txt(channel['itunes:new-feed-url']).trim() || null,
+    persons: persons(channel),
   };
   show.description = show.description.slice(0, 8000);
   // Episodes: only entries with an audio/video attachment (enclosure) are taken over
@@ -247,6 +285,10 @@ function readFeed(doc) {
       image: attr(it['itunes:image'], 'href') || null,
       season: parseInt(txt(it['itunes:season'])) || null,
       episodeNo: parseInt(txt(it['itunes:episode'])) || null,
+      chaptersUrl: webUrl(attr(it['podcast:chapters'], 'url')),
+      chapters: pscChapters(it),
+      transcripts: transcripts(it),
+      persons: persons(it),
     });
   }
   // Video podcast if one of the 5 newest episodes is a video
@@ -257,7 +299,7 @@ function readFeed(doc) {
 // Fingerprint of a feed: SHA-1 of its text plus PARSER_VERSION. If a feed has the same fingerprint as at its last update, nothing in it
 // changed: main.js then skips parsing and writing it (most feeds do not change between two updates, and most servers do not support
 // conditional requests). PARSER_VERSION is raised whenever the reading of feeds changes, so that every feed is read anew once.
-const PARSER_VERSION = '1.6.2';
+const PARSER_VERSION = '1.9.0';
 const fingerprint = (xml) => crypto.createHash('sha1').update(PARSER_VERSION).update(xml).digest('hex');
 
 // OPML: collects all <outline> entries with a feed address (xmlUrl) - also from nested folders; the spelling of the attribute is handled
@@ -281,4 +323,4 @@ function readFeedText(xml, prevHash) {
   return hash === prevHash ? { unchanged: true, hash } : { ...parse(xml), hash };
 }
 
-module.exports = { parse, parseOutlines, readFeedText, fingerprint };
+module.exports = { parse, parseOutlines, readFeedText, fingerprint, parseTime };
