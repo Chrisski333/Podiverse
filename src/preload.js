@@ -33,11 +33,11 @@ contextBridge.exposeInMainWorld('podiverse', {
   artDone: inv('art:done'),
   showWindow: inv('app:show'),
   settings: { get: inv('settings:get'), set: inv('settings:set'), pickDir: inv('settings:pickDir') },
-  sync: { candidates: inv('sync:candidates'), choose: inv('sync:choose'), off: inv('sync:off'), now: inv('sync:now'), status: inv('sync:status') },
+  sync: { candidates: inv('sync:candidates'), choose: inv('sync:choose'), off: inv('sync:off'), now: inv('sync:now'), status: inv('sync:status'), settings: inv('sync:settings') },
   openExternal: inv('open:external'),
   // Receive events from the main process. Only the channels listed here are allowed. Returns: function to unsubscribe.
   on(channel, cb) {
-    if (!['data:changed', 'dl:state', 'dl:progress', 'refresh:state', 'opml:progress', 'menu:cmd', 'art:resize', 'notify:new', 'sync:status', 'sync:applied'].includes(channel)) return () => {};
+    if (!['data:changed', 'dl:state', 'dl:progress', 'refresh:state', 'opml:progress', 'menu:cmd', 'art:resize', 'notify:new', 'sync:status', 'sync:applied', 'settings:changed'].includes(channel)) return () => {};
     const f = (_e, d) => cb(d);
     ipcRenderer.on(channel, f);
     return () => ipcRenderer.removeListener(channel, f);

@@ -13,10 +13,12 @@
 //   { type: 'reset', id, show }                         discard manual changes of a show and take the feed values again
 //   { type: 'syncConfig', dir, deviceId, deviceName, version }  switch the synchronisation across devices on (dir) or off (see sync.js)
 //   { type: 'syncNow', id } / { type: 'syncFlush', id } merge and write now / write the own sync file now
+//   { type: 'syncSettings', id, data }                  new values of the synchronised settings (null = not synchronised)
 // Answers: { id, result } or { id, error }. Events in between: { event: 'progress', done, total } (refreshAll),
 // { event: 'autoDownload', ids } (new episodes of shows with automatic downloads), { event: 'newEpisodes', show, eps } (for the
 // notification, see refresh), { event: 'unreadable', url, text } (see loadFeed), { event: 'syncStatus', status } and
-// { event: 'syncApplied', eps, played } (values taken over from other devices, see sync.js).
+// { event: 'syncApplied', eps, played } (values taken over from other devices, see sync.js), { event: 'syncSettings', values, ts }
+// (newer settings of another device).
 const DB = require('./db');
 const Feeds = require('./feeds');
 const { readFeedText } = require('./feedparse');
@@ -70,7 +72,8 @@ const jobs = {
     return { done };
   },
   load: ({ url, opts }) => F.loadFeed(url, opts || {}),
-  syncConfig: (m) => sync.configure(m.dir ? { dir: m.dir, deviceId: m.deviceId, deviceName: m.deviceName, version: m.version } : null),
+  syncConfig: (m) => sync.configure(m.dir ? { dir: m.dir, deviceId: m.deviceId, deviceName: m.deviceName, version: m.version, settings: m.settings || null } : null),
+  syncSettings: (m) => sync.setSettings(m.data),
   syncNow: () => sync.now(),
   syncFlush: () => sync.flush(),
   async reset({ show }) {

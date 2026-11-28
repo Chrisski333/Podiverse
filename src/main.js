@@ -68,19 +68,35 @@ const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
 // notifyNew / notifyDl / notifyNext = notifications of new episodes, finished downloads and the next episode of the queue,
 // confirmUnsub = ask before unsubscribing from a podcast, latestRange = period of the 'Latest episodes' view (see LATEST_RANGES), lastRefresh = time of the last full update (used for the interval),
 // prevRefresh = time of the full update before it (start of the period 'since the last update'),
-// syncDir = folder of the synchronisation across devices ('' = off, see sync.js), deviceId = random id of this device for the synchronisation
-const DEFAULTS = { syncDir: '', deviceId: '', notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
+// syncDir = folder of the synchronisation across devices ('' = off, see sync.js), deviceId = random id of this device for the synchronisation,
+// syncSettings = also synchronise the settings of SYNCED_SETTINGS, setTs = time stamps of their last change { key: ms }
+const DEFAULTS = { syncDir: '', deviceId: '', syncSettings: false, setTs: {}, notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
+// Settings that are synchronised across devices if syncSettings is on. Not synchronised are the ones that belong to a device: folders
+// (downloads, synchronisation), parallel downloads (depends on the connection), the device id and the times of the last updates.
+const SYNCED_SETTINGS = ['lang', 'theme', 'accent', 'accentChosen', 'skipBack', 'skipFwd', 'interval', 'onStart', 'autoDeleteDl', 'discoverOn',
+  'latestRange', 'confirmUnsub', 'notifyNew', 'notifyDl', 'notifyNext', 'stats'];
 // Current settings in memory (saved to settings.json on every change)
-let settings = { ...DEFAULTS };
+let settings = { ...DEFAULTS, setTs: {} };
 // Path of the settings file inside the data folder
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 // Reads settings.json (if present). If the file is missing or broken, the defaults apply.
 function loadSettings() {
-  try { const j = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); setSettings(j, false); } catch { /* no or broken file: the defaults apply */ }
+  let j;
+  try { j = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { return; /* no or broken file: the defaults apply */ }
+  setSettings(j, false, { ts: {} });
+  settings.setTs = {};
+  if (j.setTs && typeof j.setTs === 'object') { for (const k of SYNCED_SETTINGS) if (Number.isFinite(j.setTs[k])) settings.setTs[k] = j.setTs[k]; }
+  // Settings of a version without time stamps: values that differ from the default count as changed now, so that a device with the
+  // synchronisation of settings on passes them on to the others
+  else { const now = Date.now(); for (const k of SYNCED_SETTINGS) if (settings[k] !== DEFAULTS[k]) settings.setTs[k] = now; setSettings({}, true, { ts: {} }); }
 }
 // Applies settings from 'p' - every value is validated individually (type/range), invalid values are ignored.
-// save=false: change in memory only (used when loading the file).
-function setSettings(p, save = true) {
+// save=false: change in memory only (used when loading the file). The time of the change is noted for the synchronised settings that
+// changed (opts.ts = { key: ms } gives the times instead - values taken over from another device keep that device's time); then the
+// update process gets the new values for the synchronisation of settings.
+function setSettings(p, save = true, opts = {}) {
+  const before = Object.fromEntries(SYNCED_SETTINGS.map((k) => [k, settings[k]]));
+  const syncWas = settings.syncSettings;
   if (p.lang === 'auto' || LANGS.includes(p.lang)) settings.lang = p.lang;
   if (['auto', 'light', 'dark'].includes(p.theme)) settings.theme = p.theme;
   if (Number.isInteger(p.dlParallel) && p.dlParallel >= 1 && p.dlParallel <= 5) settings.dlParallel = p.dlParallel;
@@ -101,6 +117,10 @@ function setSettings(p, save = true) {
   if (Number.isFinite(p.prevRefresh)) settings.prevRefresh = p.prevRefresh;
   if (typeof p.syncDir === 'string' && p.syncDir.length < 1000 && (p.syncDir === '' || path.isAbsolute(p.syncDir))) settings.syncDir = p.syncDir;
   if (typeof p.deviceId === 'string' && /^[0-9a-f]{32}$/.test(p.deviceId)) settings.deviceId = p.deviceId;
+  if (typeof p.syncSettings === 'boolean') settings.syncSettings = p.syncSettings;
+  const changed = SYNCED_SETTINGS.filter((k) => settings[k] !== before[k]);
+  for (const k of changed) settings.setTs[k] = opts.ts && Number.isFinite(opts.ts[k]) ? opts.ts[k] : Date.now();
+  if (save && (changed.length || settings.syncSettings !== syncWas)) syncPushSettings();
   if (save) { try { fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch { /* the settings cannot be saved (e.g. read-only folder): keep working with the values in memory */ } }
 }
 // The target folder is determined anew for every download so that a change takes effect immediately.
@@ -117,7 +137,7 @@ function applyTheme() {
 }
 // Settings that are passed on to the UI (including the system languages for automatic language detection, and the program version)
 const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'teal', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn, latestRange: settings.latestRange, confirmUnsub: settings.confirmUnsub,
-  notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext, syncDir: settings.syncDir,
+  notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext, syncDir: settings.syncDir, syncSettings: settings.syncSettings,
   systemLangs: [...app.getPreferredSystemLanguages(), app.getLocale()], version: app.getVersion() });
 // Start time of the program (for the delayed catch-up update)
 const STARTED = Date.now();
@@ -260,6 +280,7 @@ function startUpdater() {
     else if (m.event === 'unreadable') rememberUnreadable(m.url, m.text);
     else if (m.event === 'syncStatus') { syncStatus = m.status; send('sync:status', syncStatus); }
     else if (m.event === 'syncApplied') syncApplied(m);
+    else if (m.event === 'syncSettings') syncTakeSettings(m);
   });
   updater.on('exit', () => {
     for (const j of upJobs.values()) j.reject(new Error('The update process stopped'));
@@ -298,7 +319,19 @@ function flushNewEpisodes() {
 // The files go into the sub folder SYNC_SUB of the chosen folder (unless the chosen folder is that sub folder already).
 const SYNC_SUB = 'Podiverse Sync';
 let syncStatus = { on: false };
-const syncCfg = () => ({ dir: settings.syncDir, deviceId: settings.deviceId, deviceName: os.hostname().replace(/\.local$/i, ''), version: app.getVersion() });
+// Synchronised settings with their time stamps for the update process (null = the settings are not synchronised)
+const syncSettingsData = () => (settings.syncSettings ? { values: Object.fromEntries(SYNCED_SETTINGS.map((k) => [k, settings[k]])), ts: { ...settings.setTs } } : null);
+const syncCfg = () => ({ dir: settings.syncDir, deviceId: settings.deviceId, deviceName: os.hostname().replace(/\.local$/i, ''), version: app.getVersion(), settings: syncSettingsData() });
+// Passes changed settings (or that their synchronisation was switched on/off) to the update process
+function syncPushSettings() { if (settings.syncDir && updater) updaterCall('syncSettings', { data: syncSettingsData() }).catch(() => {}); }
+// Settings of another device that are newer than the ones here (event 'syncSettings' of the update process): take them over with their
+// time stamps and pass them on to the UI ('settings:changed')
+function syncTakeSettings(m) {
+  if (!settings.syncSettings || !m.values) return;
+  setSettings(m.values, true, { ts: m.ts || {} });
+  applyTheme(); dl.limit.pump();
+  send('settings:changed', publicSettings());
+}
 // Passes the current configuration to the update process (also switches it off)
 function syncConfigure() {
   if (!settings.syncDir) { syncStatus = { on: false }; if (updater) updaterCall('syncConfig', { dir: '' }).catch(() => {}); return; }
@@ -311,20 +344,83 @@ function syncApplied(m) {
   dataChanged();
   send('sync:applied', { eps: m.eps || [] });
 }
-// Folders of the sync services found on this computer (offered as quick choices in the settings)
-function syncCandidates() {
-  const home = os.homedir(), out = [];
-  const add = (kind, p) => { try { if (p && fs.statSync(p).isDirectory() && !out.some((o) => o.path === p)) out.push({ kind, path: p }); } catch { /* not there */ } };
-  if (process.platform === 'darwin') {
-    add('icloud', path.join(home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs'));
-    try { for (const n of fs.readdirSync(path.join(home, 'Library', 'CloudStorage'))) if (/^OneDrive/i.test(n)) add('onedrive', path.join(home, 'Library', 'CloudStorage', n)); } catch { /* no CloudStorage folder */ }
-  } else if (process.platform === 'win32') {
-    add('icloud', path.join(home, 'iCloudDrive'));
-    for (const k of ['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial']) add('onedrive', process.env[k]);
-  } else {
-    add('onedrive', path.join(home, 'OneDrive'));
+// Folders of the sync services found on this computer, offered as quick choices in the settings: [{ kind, path, label }]. Looked for:
+//   iCloud Drive  macOS: ~/Library/Mobile Documents/com~apple~CloudDocs; Windows: ~/iCloudDrive
+//   OneDrive      macOS: ~/Library/CloudStorage/OneDrive-*; Windows: the folders in %OneDrive%, %OneDriveConsumer%, %OneDriveCommercial%
+//   Dropbox       the paths in the Dropbox configuration (info.json: personal and business account), ~/Library/CloudStorage/Dropbox*, ~/Dropbox
+//   Google Drive  macOS: ~/Library/CloudStorage/GoogleDrive-<account>/<My Drive>; Windows: the drive of 'Google Drive for desktop'
+//                 (<letter>:\My Drive) or its mirrored folder ~/My Drive
+//   Nextcloud, ownCloud and services based on them such as sciebo: the sync folders in the configuration file of their desktop client,
+//                 ~/Library/CloudStorage/<name>-*, ~/Nextcloud, ~/sciebo, ~/ownCloud
+// Uses asynchronous file access only (a drive letter of a disconnected network drive must not block the program). The last result is kept
+// (lastCandidates): only these paths may be chosen without the folder dialog.
+const SERVICE_NAMES = { icloud: 'iCloud Drive', onedrive: 'OneDrive', dropbox: 'Dropbox', gdrive: 'Google Drive', nextcloud: 'Nextcloud', sciebo: 'sciebo', owncloud: 'ownCloud' };
+let lastCandidates = [];
+async function syncCandidates() {
+  const fsp = fs.promises, home = os.homedir(), env = process.env, found = [];
+  const isDir = async (p) => { try { return !!p && (await fsp.stat(p)).isDirectory(); } catch { return false; } };
+  const ls = async (p) => { try { return (await fsp.readdir(p, { withFileTypes: true })).filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => d.name); } catch { return []; } };
+  const read = async (p) => { try { return await fsp.readFile(p, 'utf8'); } catch { return null; } };
+  // detail = account or variant (shown only if a service is found more than once)
+  const add = async (kind, p, detail) => { if (await isDir(p)) found.push({ kind, path: path.resolve(p), detail: detail || '' }); };
+  // The root folder of a Google Drive account ('My Drive' - its name depends on the language)
+  const gdriveRoot = async (base) => {
+    const ds = await ls(base);
+    const pick = ds.find((n) => /^(My Drive|Meine Ablage)$/i.test(n)) || ds.find((n) => !/shared drives|geteilte ablagen|computers|computer/i.test(n));
+    return pick ? path.join(base, pick) : null;
+  };
+  // Sync folders of a Nextcloud/ownCloud/sciebo desktop client from its configuration file (lines like 0\Folders\1\localPath=/home/x/Nextcloud/)
+  const clientFolders = async (file) => { const t = await read(file); return t ? [...t.matchAll(/^\d+\\Folders(?:WithPlaceholders)?\\\d+\\localPath=(.+)$/gm)].map((m) => m[1].trim()) : []; };
+  const cloudKind = (name, fallback) => (/sciebo/i.test(name) ? 'sciebo' : /owncloud/i.test(name) ? 'owncloud' : /nextcloud/i.test(name) ? 'nextcloud' : fallback);
+  // Dropbox: info.json names the folders of the personal and the business account
+  for (const f of [path.join(home, '.dropbox', 'info.json'), env.APPDATA && path.join(env.APPDATA, 'Dropbox', 'info.json'), env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Dropbox', 'info.json')]) {
+    if (!f) continue;
+    try { const j = JSON.parse(await read(f)); for (const k of ['personal', 'business']) if (j[k] && j[k].path) await add('dropbox', j[k].path, k === 'business' ? 'Business' : ''); } catch { /* no Dropbox */ }
   }
-  return out;
+  // Configuration folders of the Nextcloud/ownCloud/sciebo clients
+  const cfgDirs = process.platform === 'win32' ? [env.APPDATA, env.LOCALAPPDATA] : process.platform === 'darwin'
+    ? [path.join(home, 'Library', 'Preferences'), path.join(home, 'Library', 'Application Support')] : [path.join(home, '.config')];
+  for (const base of cfgDirs.filter(Boolean)) {
+    for (const [dir, file, kind] of [['Nextcloud', 'nextcloud.cfg', 'nextcloud'], ['sciebo', 'sciebo.cfg', 'sciebo'], ['ownCloud', 'owncloud.cfg', 'owncloud']]) {
+      for (const p of await clientFolders(path.join(base, dir, file))) await add(cloudKind(p, kind), p);
+    }
+  }
+  if (process.platform === 'darwin') {
+    await add('icloud', path.join(home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs'));
+    // Services with a File Provider extension appear in ~/Library/CloudStorage as '<Service>-<account>'
+    const cs = path.join(home, 'Library', 'CloudStorage');
+    for (const n of await ls(cs)) {
+      const detail = n.includes('-') ? n.slice(n.indexOf('-') + 1) : '';
+      if (/^OneDrive/i.test(n)) await add('onedrive', path.join(cs, n), detail);
+      else if (/^Dropbox/i.test(n)) await add('dropbox', path.join(cs, n), detail);
+      else if (/^GoogleDrive/i.test(n)) { const r = await gdriveRoot(path.join(cs, n)); if (r) await add('gdrive', r, detail); }
+      else if (/^(Nextcloud|ownCloud|sciebo)/i.test(n)) await add(cloudKind(n, 'nextcloud'), path.join(cs, n), detail);
+    }
+  } else if (process.platform === 'win32') {
+    await add('icloud', path.join(home, 'iCloudDrive'));
+    for (const [k, d] of [['OneDrive', ''], ['OneDriveConsumer', ''], ['OneDriveCommercial', 'Business']]) await add('onedrive', env[k], d);
+    // Google Drive for desktop: a drive (usually G:) with the folder 'My Drive', or a mirrored folder in the user folder
+    await Promise.all('DEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(async (l) => {
+      const r = await Promise.race([gdriveRoot(l + ':\\'), new Promise((res) => setTimeout(() => res(null), 1500))]);
+      if (r && /^(My Drive|Meine Ablage)$/i.test(path.basename(r))) await add('gdrive', r, l + ':');
+    }));
+    await add('gdrive', path.join(home, 'My Drive')); await add('gdrive', path.join(home, 'Google Drive'));
+  } else {
+    await add('onedrive', path.join(home, 'OneDrive'));
+  }
+  // Default folders of Dropbox and the Nextcloud family
+  await add('dropbox', path.join(home, 'Dropbox'));
+  for (const [n, kind] of [['Nextcloud', 'nextcloud'], ['sciebo', 'sciebo'], ['ownCloud', 'owncloud']]) await add(kind, path.join(home, n));
+  // Without duplicates (the same folder found twice); the account is named only if a service occurs more than once
+  const out = [];
+  for (const c of found) if (!out.some((o) => o.path.toLowerCase() === c.path.toLowerCase())) out.push(c);
+  for (const c of out) {
+    const same = out.filter((o) => o.kind === c.kind).length > 1;
+    const detail = c.detail || (path.basename(c.path) !== SERVICE_NAMES[c.kind] ? path.basename(c.path) : '');
+    c.label = SERVICE_NAMES[c.kind] + (same && detail ? ' (' + detail + ')' : '');
+  }
+  lastCandidates = out;
+  return out.map(({ kind, path: p, label }) => ({ kind, path: p, label }));
 }
 // Switches the synchronisation to the folder 'dir' (its sub folder SYNC_SUB); the folder must be writable
 function syncUse(dir) {
@@ -1209,9 +1305,11 @@ function registerIpc() {
   // Synchronisation across devices: quick choices, choose a folder (path of a quick choice or via the system dialog), switch off,
   // synchronise now, current state
   ipcMain.handle('sync:candidates', () => syncCandidates());
+  // Synchronisation of the settings on/off (device setting)
+  ipcMain.handle('sync:settings', (_e, on) => { setSettings({ syncSettings: !!on }); return publicSettings(); });
   ipcMain.handle('sync:choose', async (_e, p, title) => {
-    if (typeof p === 'string' && syncCandidates().some((c) => c.path === p)) return syncUse(p);
-    const r = await dialog.showOpenDialog(win, { title: String(title || ''), defaultPath: settings.syncDir || (syncCandidates()[0] || {}).path || os.homedir(), properties: ['openDirectory', 'createDirectory'] });
+    if (typeof p === 'string' && lastCandidates.some((c) => c.path === p)) return syncUse(p);
+    const r = await dialog.showOpenDialog(win, { title: String(title || ''), defaultPath: settings.syncDir || (lastCandidates[0] || {}).path || os.homedir(), properties: ['openDirectory', 'createDirectory'] });
     if (r.canceled || !r.filePaths[0]) return { canceled: true };
     return syncUse(r.filePaths[0]);
   });

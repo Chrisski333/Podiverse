@@ -7,7 +7,8 @@
 //     devices ever write the same file, the sync services never produce conflict copies. The database itself is never put into the
 //     folder (a database file copied by a sync service while it is written would be damaged).
 //   - Synchronised: subscriptions, 'download automatically' and 'notify' per podcast, playback position (with the time of the last
-//     playback), played, saved and the queue 'Up next'. Not synchronised: downloads, covers, settings of the program.
+//     playback), played, saved and the queue 'Up next'; optionally (if switched on in the settings) the settings of the program that do not
+//     belong to a device (see SYNCED_SETTINGS in main.js). Not synchronised: downloads, covers, folders and other device settings.
 //   - Every value has the time stamp of its last change (columns *_ts, set by the triggers in db.js). Merging takes the newer value per
 //     field ('last change wins'); a value taken over keeps the time stamp of the device it came from, so it is not sent back as a change.
 //     The queue is synchronised as a whole (the newest queue wins).
@@ -22,7 +23,8 @@
 // File format (JSON, gzip): { format: 1, app, version, device: { id, name, platform }, written,
 //   shows: [[feed_url, title, author, subscribed, sub_ts, auto_download, auto_ts, notify, notify_ts]],
 //   eps:   [[show index, guid, position, pos_ts, last_played, played, played_ts, saved, saved_at, saved_ts]],
-//   queue: { ts, items: [[show index, guid]] } }
+//   queue: { ts, items: [[show index, guid]] },
+//   settings: { values: { key: value }, ts: { key: ms } } (only if the device synchronises its settings) }
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
@@ -43,7 +45,8 @@ const REFRESH_GAP = 3600e3, LOAD_RETRY = 3600e3;
 function create(ctx) {
   const { F, post } = ctx;
   const db = () => ctx.db();
-  let cfg = null; // { dir, deviceId, deviceName, version }
+  let cfg = null; // { dir, deviceId, deviceName, version, settings }
+  let settingsChanged = false; // the synchronised settings changed since the own file was written
   let timer = null, watcher = null, watchTimer = null;
   let chain = Promise.resolve();
   let lastHash = null, lastExportDirty = -1, lastExportAt = 0, lastImportPoll = 0, forceApply = false;
@@ -75,6 +78,7 @@ function create(ctx) {
     return {
       shows: shows.map((s) => [s.feed_url, s.title || '', s.author || '', s.subscribed, s.sub_ts, s.auto_download, s.auto_ts, s.notify, s.notify_ts]),
       eps, queue: { ts: meta('queue_ts'), items },
+      ...(cfg.settings ? { settings: cfg.settings } : {}),
     };
   }
   async function exportNow() {
@@ -84,7 +88,7 @@ function create(ctx) {
     const body = JSON.stringify(data);
     const hash = crypto.createHash('sha1').update(body).digest('hex');
     const file = path.join(cfg.dir, ownFile());
-    lastExportDirty = dirty; lastExportAt = Date.now();
+    lastExportDirty = dirty; lastExportAt = Date.now(); settingsChanged = false;
     if (hash === lastHash && fs.existsSync(file)) return;
     const doc = { format: FORMAT, app: 'Podiverse', version: cfg.version, device: { id: cfg.deviceId, name: cfg.deviceName, platform: process.platform }, written: Date.now(), ...data };
     const gz = zlib.gzipSync(JSON.stringify(doc));
@@ -238,14 +242,33 @@ function create(ctx) {
       r2.eps.forEach((id) => r.eps.add(id)); r.played.push(...r2.played); r.changed = r.changed || r2.changed;
     }
     if (r.changed || loaded) post({ event: 'syncApplied', eps: [...r.eps], played: r.played });
+    mergeSettings(docs);
     setStatus({ at: Date.now(), error: null });
+  }
+
+  // Settings: per setting the newest value of all devices that synchronise their settings; the ones newer than here go to the main process
+  // (which takes them over with their time stamps and passes them back - see setSettings in main.js)
+  function mergeSettings(docs) {
+    const mine = cfg.settings; if (!mine) return;
+    const values = {}, ts = {};
+    for (const doc of docs) {
+      const st = doc.settings; if (!st || !st.values || !st.ts) continue;
+      for (const k of Object.keys(mine.values)) {
+        const t = Number(st.ts[k]) || 0;
+        if (k in st.values && t > (mine.ts[k] || 0) && t > (ts[k] || 0)) { values[k] = st.values[k]; ts[k] = t; }
+      }
+    }
+    if (!Object.keys(values).length) return;
+    // (noted here at once, so that the next round does not report them again before the main process passed them back)
+    cfg.settings = { values: { ...mine.values, ...values }, ts: { ...mine.ts, ...ts } };
+    post({ event: 'syncSettings', values, ts });
   }
 
   /* ---------- Control ---------- */
   async function tick() {
     if (!cfg) return;
     const dirty = meta('dirty'), now = Date.now();
-    if (dirty > lastExportDirty && (now - dirty >= EXPORT_DELAY || now - lastExportAt >= EXPORT_MAX_WAIT)) await run(exportNow);
+    if (settingsChanged || (dirty > lastExportDirty && (now - dirty >= EXPORT_DELAY || now - lastExportAt >= EXPORT_MAX_WAIT))) await run(exportNow);
     if (now - lastImportPoll >= IMPORT_POLL) await run(importNow);
   }
   function stop() {
@@ -271,6 +294,9 @@ function create(ctx) {
     configure,
     // Merge and write right away ('Synchronise now')
     now: () => run(async () => { forceApply = true; await importNow(); await exportNow(); }).then(() => status),
+    // New values of the synchronised settings (data = { values, ts }, or null = settings are not synchronised); written with the next round
+    // (switched on: the settings of the other devices are merged with the next round, even if their files did not change)
+    setSettings: (data) => { if (cfg) { if (data && !cfg.settings) forceApply = true; cfg.settings = data || null; settingsChanged = true; } },
     // Write the own file now (before quitting)
     flush: () => run(exportNow),
     // After a full update new episodes may be known: merge again with the next round

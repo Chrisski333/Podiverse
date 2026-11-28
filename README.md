@@ -34,7 +34,7 @@ npm run icon         # regenerate build/icon.png
 
 All three platforms can also be built on GitHub: the workflow `.github/workflows/build.yml` (Actions tab -> "Build" -> "Run workflow",
 or push a tag such as `v1.5.1`, or push to a `main-*` branch with `[build]` in the commit message) builds macOS (Apple silicon + Intel),
-Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v1.7.0`; building a version again
+Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v1.8.0`; building a version again
 replaces its files). Releases do not use the storage for Actions artifacts. The newest release is kept; older ones are deleted 7 days
 after a newer one appeared, at most 10 are kept (also daily, once the workflow is on the default branch).
 
@@ -78,6 +78,8 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   last 30 days), not heard in a while, "because you like <category>" (other podcasts of your most listened categories), "new in <language>"
   (only with subscriptions in several languages, for languages with at least 5 podcasts, ranked by your listening habits), available offline,
   for a short break (< 20 min), for the long haul (> 1 hour); without a listening history "new in your subscriptions"
+- **Top bar**: once a view is scrolled, a translucent, blurred bar (light or dark) shows the title of the view; the gear for the settings
+  sits in it.
 - **Player**: configurable skip buttons (5-120 s), speed 0.25-2x (capsule button of fixed size, as high as the other player buttons), sleep timer (including "end of episode"), volume, media keys,
   playback position stored per episode; a click on the episode title in the player opens its information, a click on the podcast name
   opens its show page. Video podcasts are shown large, small (floating) or full screen; opening a view while the video is large switches
@@ -89,11 +91,13 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
 - **Show overview**: filter by language, category, publisher (several at once, including "Not specified" for podcasts without a
   publisher), last update and unplayed episodes; on a show page a click on the publisher or the category opens the overview filtered by it; sort by name or last update (default: name A-Z); right click on a show to refresh it,
   play/download its latest episode, edit its information (changes survive feed updates and can be reset to the feed values) or unsubscribe
-- **Synchronisation across devices** without an own server (settings, tab "Other"): through a folder that iCloud Drive, OneDrive or
-  another service (Dropbox, Google Drive, Nextcloud, Syncthing, ...) keeps the same on all devices - choose the same folder on every
-  device (iCloud Drive and OneDrive are offered directly when they are found). Synchronised: subscriptions, playback position, played,
-  saved, "Up next" and the per-podcast settings (download automatically, notifications); downloads and program settings stay on each
-  device. Every device writes only its own file (`Podiverse Sync/<device id>.json.gz`) and reads the others; per value the newest change
+- **Synchronisation across devices** without an own server (settings, tab "Sync"): through a folder that a sync service keeps the same
+  on all devices - choose the same folder on every device. iCloud Drive, OneDrive, Dropbox, Google Drive and Nextcloud, ownCloud and
+  services based on them (e.g. sciebo) are offered directly when they are found (their folders, configuration files of their desktop
+  clients and ~/Library/CloudStorage on macOS are looked at); any other folder works too (e.g. Syncthing). Synchronised: subscriptions,
+  playback position, played, saved, "Up next" and the per-podcast settings (download automatically, notifications); with the option
+  "Sync settings" also the program settings (language, appearance, skip distances, updates, notifications, ...) - not the ones that
+  belong to a device (download folder, parallel downloads, sync folder). Downloads stay on each device. Every device writes only its own file (`Podiverse Sync/<device id>.json.gz`) and reads the others; per value the newest change
   wins (time stamps set by database triggers). Podcasts subscribed elsewhere are loaded, episodes not known yet are fetched by updating
   their podcast. The own file is written 10 s after a change (while playing at most every 2 minutes) and when quitting; the other files
   are read when the folder reports a change and every minute. iCloud files that are only in the cloud are requested (macOS).

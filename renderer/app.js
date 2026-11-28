@@ -397,6 +397,7 @@ async function go(route, { replace = false, keepStage = false } = {}) {
   main.scrollTop = 0;
   try { await (VIEWS[route.name] || VIEWS.home)(route); }
   catch (e) { main.replaceChildren(h('div', { class: 'empty' }, h('h3', null, t('err.title')), errText(e))); }
+  paintTopbar();
 }
 // Back to the previous view (or to the start page)
 function back() { const r = state.history.pop(); if (r) go(r, { replace: true }); else go({ name: 'home' }, { replace: true }); }
@@ -1062,6 +1063,7 @@ function setStageMode(mode) { // 'big' | 'mini' | 'off'
   if (mode === 'off' || !state.ep || !state.ep.is_video) el.stage.classList.add('hidden');
   else el.stage.classList.add(mode);
   setIcon('#stage-size', mode === 'big' ? 'shrink' : 'expand', 16);
+  document.body.classList.toggle('stage-big', el.stage.classList.contains('big')); // (the top bar stays out of the way of the large video)
   el.video.classList.toggle('on', mode !== 'off' && state.ep && state.ep.is_video);
   placeMini();
 }
@@ -1875,13 +1877,14 @@ function applyLang() {
 }
 // Stores a change in the main process and adopts the confirmed values
 async function saveSetting(patch) { SET = { ...SET, ...(await api.settings.set(patch)) }; }
-// Settings window with five tabs; changes take effect immediately:
+// Settings window with six tabs; changes take effect immediately:
 //   Interface: language, appearance (system/light/dark), button color
 //   Podcasts:  update interval, period of 'Latest episodes', update at startup, ask before unsubscribing, 'Discover' on/off, the podcasts hidden from 'Discover' (reset button, only while 'Discover' is on and there are any)
 //   Downloads: download folder and parallelism, delete downloads after playing
 //   Notifications: new episodes, finished downloads, next episode starts (plus a hint on the per-podcast switch in the info window)
-//   Other:     skip distances, statistics, synchronisation across devices (see syncSection)
-// Open tab of the settings window ('ui' = interface, 'pod' = podcasts, 'dl' = downloads, 'notify' = notifications, 'misc' = other)
+//   Sync:      synchronisation across devices (see syncSection)
+//   Other:     skip distances, statistics
+// Open tab of the settings window ('ui' = interface, 'pod' = podcasts, 'dl' = downloads, 'notify' = notifications, 'sync' = synchronisation, 'misc' = other)
 let settingsTab = 'ui';
 async function openSettings() {
   const hiddenN = await api.discover.blockedCount(); // podcasts the user excluded from 'Discover'
@@ -1896,7 +1899,7 @@ async function openSettings() {
     h('button', { class: v === SET.theme ? 'on' : '', onclick: async () => { await saveSetting({ theme: v }); openSettings(); } }, t(k))));
   // The settings are divided into tabs; settingsTab remembers the open tab (the window is rebuilt after many changes)
   const panel = (id, ...kids) => h('div', { class: 'set-panel' + (settingsTab === id ? '' : ' hidden'), 'data-tab': id }, kids);
-  const tabBar = h('div', { class: 'tabs', role: 'tablist' }, [['ui', 'set.tabUi'], ['pod', 'set.tabPodcasts'], ['dl', 'nav.downloads'], ['notify', 'set.notify'], ['misc', 'set.tabMisc']].map(([id, key]) =>
+  const tabBar = h('div', { class: 'tabs', role: 'tablist' }, [['ui', 'set.tabUi'], ['pod', 'set.tabPodcasts'], ['dl', 'nav.downloads'], ['notify', 'set.notify'], ['sync', 'set.sync'], ['misc', 'set.tabMisc']].map(([id, key]) =>
     h('button', { class: settingsTab === id ? 'on' : '', role: 'tab', onclick: (ev) => {
       settingsTab = id;
       tabBar.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === ev.currentTarget));
@@ -1944,23 +1947,24 @@ async function openSettings() {
     panel('misc',
       row(t('set.skipBack'), sel(SET.skipBack, SKIP_OPTS.map((n) => [n, t('set.sec', { n })]), async (v) => { await saveSetting({ skipBack: +v }); updateSkipUI(); })),
       row(t('set.skipFwd'), sel(SET.skipFwd, SKIP_OPTS.map((n) => [n, t('set.sec', { n })]), async (v) => { await saveSetting({ skipFwd: +v }); updateSkipUI(); })),
-      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.stats !== false ? { checked: '' } : {}), onchange: async (ev) => { await saveSetting({ stats: ev.target.checked }); applyStatsUI(); } }), t('set.stats')),
-      await syncSection()),
+      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.stats !== false ? { checked: '' } : {}), onchange: async (ev) => { await saveSetting({ stats: ev.target.checked }); applyStatsUI(); } }), t('set.stats'))),
+    // Tab 'Sync': synchronisation across devices
+    panel('sync', await syncSection()),
     h('div', { class: 'set-ver' }, 'Podiverse ' + (SET.version || '')));
   overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
 }
-// Section 'Synchronisation' of the settings (tab 'Other'). Off: explanation and the folder choices - quick buttons for the sync services
-// found on this computer (iCloud Drive, OneDrive) and 'Choose another folder'. On: the folder (change / switch off), the state of the
-// last synchronisation and the other devices, 'Synchronise now'. The state is updated while the window is open (event 'sync:status').
+// Tab 'Sync' of the settings. Off: explanation and the folder choices - quick buttons for the sync services found on this computer
+// (iCloud Drive, OneDrive, Dropbox, Google Drive, Nextcloud, sciebo, ownCloud; see syncCandidates in main.js) and 'Choose another
+// folder'. On: the folder (change / switch off), the state of the last synchronisation and the other devices, 'Synchronise now'.
+// Always: the option to synchronise the settings too. The state is updated while the window is open (event 'sync:status').
 let syncStatus = { on: false }, syncPaint = null;
-const SYNC_SERVICES = { icloud: 'iCloud Drive', onedrive: 'OneDrive' };
-// Readable name of the sync folder: the part from the sync service on ('iCloud Drive › Podiverse Sync'), otherwise the full path
-function syncDirName(p) {
-  const parts = (m, name) => name + m.split(/[\\/]/).filter(Boolean).map((x) => ' › ' + x).join('');
-  let m;
-  if ((m = /com~apple~CloudDocs(.*)$/.exec(p)) || (m = /[\\/]iCloudDrive(.*)$/.exec(p))) return parts(m[1], 'iCloud Drive');
-  if ((m = /[\\/](OneDrive[^\\/]*)(.*)$/.exec(p))) return parts(m[2], m[1].replace(/^OneDrive-?/, 'OneDrive ').trim());
-  return p;
+// Readable name of the sync folder: the found sync service it lies in and the folders below it ('iCloud Drive › Podiverse Sync'),
+// otherwise the full path
+function syncDirName(p, cands) {
+  const norm = (x) => x.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const c = cands.filter((x) => norm(p) === norm(x.path) || norm(p).startsWith(norm(x.path) + '/')).sort((x, y) => y.path.length - x.path.length)[0];
+  if (!c) return p;
+  return c.label + p.slice(c.path.length).split(/[\\/]/).filter(Boolean).map((x) => ' › ' + x).join('');
 }
 // '5 minutes ago' in the UI language
 function relTime(ms) {
@@ -1981,7 +1985,7 @@ async function syncSection() {
     const S = syncStatus || {};
     if (!SET.syncDir) {
       box.replaceChildren(h('div', { class: 'set-desc' }, t('set.syncIntro')),
-        h('div', { class: 'btns sync-btns' }, cands.map((c) => h('button', { class: 'btn sec sm', title: c.path, onclick: () => choose(c.path) }, SYNC_SERVICES[c.kind] || c.kind)),
+        h('div', { class: 'btns sync-btns' }, cands.map((c) => h('button', { class: 'btn sec sm', title: c.path, onclick: () => choose(c.path) }, c.label)),
           h('button', { class: 'btn sec sm', onclick: () => choose(null) }, t('set.syncOther'))));
       return;
     }
@@ -1989,7 +1993,7 @@ async function syncSection() {
     const others = (S.devices || []).map((d) => `${d.name} (${relTime(d.written)})`);
     box.replaceChildren(
       h('div', { class: 'set-row' }, h('label', { class: 'set-l' }, t('set.syncFolder')), h('div', { class: 'dirctl' },
-        h('span', { class: 'dirp', title: SET.syncDir }, syncDirName(SET.syncDir)),
+        h('span', { class: 'dirp', title: SET.syncDir }, syncDirName(SET.syncDir, cands)),
         h('button', { class: 'btn sec sm', onclick: () => choose(null) }, t('set.syncChange')),
         h('button', { class: 'btn sec sm', onclick: async () => { SET = { ...SET, ...(await api.sync.off()) }; syncStatus = { on: false }; paint(); } }, t('set.syncOff')))),
       h('div', { class: 'sync-state' + (err ? ' err' : '') }, err || (S.at ? t('set.syncLast', { t: relTime(S.at) }) : t('set.syncNever'))),
@@ -2000,11 +2004,25 @@ async function syncSection() {
         if (!syncStatus.error) toast(t('set.syncDone'));
       } }, t('set.syncNow'))));
   };
+  // Option 'Synchronise settings' (stays outside the repainted part)
+  const setOpt = h('div', null,
+    h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.syncSettings ? { checked: '' } : {}), onchange: async (ev) => { SET = { ...SET, ...(await api.sync.settings(ev.target.checked)) }; } }), t('set.syncSettings')),
+    h('div', { class: 'set-desc' }, t('set.syncSettingsHint')));
   syncPaint = () => { if (box.isConnected) paint(); else syncPaint = null; };
   paint();
-  return h('div', null, h('div', { class: 'set-h' }, t('set.sync')), box);
+  return h('div', null, box, setOpt);
 }
 api.on('sync:status', (st) => { syncStatus = st; if (syncPaint) syncPaint(); });
+// Settings of another device were taken over (synchronisation of settings): apply them like a change made here
+api.on('settings:changed', (s) => {
+  const langBefore = SET.lang;
+  SET = { ...SET, ...s };
+  applyAccent(); applyDiscoverUI(); applyStatsUI(); updateSkipUI();
+  if (SET.lang !== langBefore) { applyLang(); rerender(); }
+  else if (state.route && state.route.name === 'latest') rerender(); // (the period of 'Latest episodes' may have changed)
+  if (state.route && state.route.name === 'discover' && SET.discoverOn === false) go({ name: 'home' }, { replace: true });
+  if (document.querySelector('.sheet.set')) openSettings();
+});
 // Values of another device were taken over: the loaded, paused episode jumps to the new position (the lists are reloaded by 'data:changed')
 api.on('sync:applied', async ({ eps }) => {
   const e = state.ep;
@@ -2013,6 +2031,25 @@ api.on('sync:applied', async ({ eps }) => {
   e.position = n.position; e.played = n.played;
   if (Number.isFinite(media.duration)) media.currentTime = n.played ? 0 : Math.min(n.position, media.duration);
 });
+// Top bar of the main area (see #topbar in styles.css): placed exactly over the main area without its scroll bar (on every size change);
+// on scrolling it gets its background (.scrolled) and shows the title of the view (the first h1 of the page) once that heading has
+// scrolled below it (.titled)
+const topbar = $('#topbar'), topbarTitle = $('#topbar-title');
+function placeTopbar() {
+  const r = main.getBoundingClientRect();
+  topbar.style.left = r.left + 'px'; topbar.style.width = main.clientWidth + 'px';
+}
+function paintTopbar() {
+  topbar.classList.toggle('scrolled', main.scrollTop > 2);
+  const h1 = main.querySelector('h1');
+  const hidden = !!h1 && h1.getBoundingClientRect().bottom < topbar.getBoundingClientRect().bottom;
+  if (h1) topbarTitle.textContent = h1.textContent;
+  topbar.classList.toggle('titled', hidden);
+}
+new ResizeObserver(placeTopbar).observe(main);
+window.addEventListener('resize', placeTopbar);
+main.addEventListener('scroll', paintTopbar, { passive: true });
+placeTopbar();
 // The gear at the top right opens the settings
 $('#btn-settings').onclick = openSettings;
 setIcon('#btn-settings', 'gear', 20);
