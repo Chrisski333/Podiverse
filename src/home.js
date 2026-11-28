@@ -1,5 +1,5 @@
 'use strict';
-// 'Listen now' view: builds the personal sections of the start page from the library and the listening history (table listen_log).
+// 'Recommendations' view: builds the personal sections of the start page from the library and the listening history (table listen_log).
 // Every episode appears in at most one section (the sections are filled in the order below, each one skips episodes already shown),
 // empty sections are left out. Order:
 //   continue    started, unfinished episodes

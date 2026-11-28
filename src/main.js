@@ -71,12 +71,13 @@ const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
 // prevRefresh = time of the full update before it (start of the period 'since the last update'),
 // syncDir = folder of the synchronisation across devices ('' = off, see sync.js), deviceId = random id of this device for the synchronisation,
 // syncSettings = also synchronise the settings of SYNCED_SETTINGS, setTs = time stamps of their last change { key: ms },
-// updateCheck = look for a new version of Podiverse (see the section 'Update notice'), updateLast = time of the last automatic check
-const DEFAULTS = { syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
+// updateCheck = look for a new version of Podiverse (see the section 'Update notice'), updateLast = time of the last automatic check,
+// homeOn = the view 'Recommendations' is available, recExternal = it also recommends podcasts that are not subscribed (Apple directory)
+const DEFAULTS = { syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, homeOn: true, recExternal: true, notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
 // Settings that are synchronised across devices if syncSettings is on. Not synchronised are the ones that belong to a device: folders
 // (downloads, synchronisation), parallel downloads (depends on the connection), the device id and the times of the last updates.
 const SYNCED_SETTINGS = ['lang', 'theme', 'accent', 'accentChosen', 'skipBack', 'skipFwd', 'interval', 'onStart', 'autoDeleteDl', 'discoverOn',
-  'latestRange', 'confirmUnsub', 'notifyNew', 'notifyDl', 'notifyNext', 'stats', 'updateCheck'];
+  'latestRange', 'confirmUnsub', 'notifyNew', 'notifyDl', 'notifyNext', 'stats', 'updateCheck', 'homeOn', 'recExternal'];
 // Current settings in memory (saved to settings.json on every change)
 let settings = { ...DEFAULTS, setTs: {} };
 // Path of the settings file inside the data folder
@@ -121,6 +122,8 @@ function setSettings(p, save = true, opts = {}) {
   if (typeof p.deviceId === 'string' && /^[0-9a-f]{32}$/.test(p.deviceId)) settings.deviceId = p.deviceId;
   if (typeof p.syncSettings === 'boolean') settings.syncSettings = p.syncSettings;
   if (typeof p.updateCheck === 'boolean') settings.updateCheck = p.updateCheck;
+  if (typeof p.homeOn === 'boolean') settings.homeOn = p.homeOn;
+  if (typeof p.recExternal === 'boolean') settings.recExternal = p.recExternal;
   if (Number.isFinite(p.updateLast)) settings.updateLast = p.updateLast;
   const changed = SYNCED_SETTINGS.filter((k) => settings[k] !== before[k]);
   for (const k of changed) settings.setTs[k] = opts.ts && Number.isFinite(opts.ts[k]) ? opts.ts[k] : Date.now();
@@ -141,7 +144,7 @@ function applyTheme() {
 }
 // Settings that are passed on to the UI (including the system languages for automatic language detection, and the program version)
 const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'teal', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn, latestRange: settings.latestRange, confirmUnsub: settings.confirmUnsub,
-  notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext, syncDir: settings.syncDir, syncSettings: settings.syncSettings, updateCheck: settings.updateCheck,
+  notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext, syncDir: settings.syncDir, syncSettings: settings.syncSettings, updateCheck: settings.updateCheck, homeOn: settings.homeOn, recExternal: settings.recExternal,
   systemLangs: [...app.getPreferredSystemLanguages(), app.getLocale()], version: app.getVersion() });
 // Start time of the program (for the delayed catch-up update)
 const STARTED = Date.now();
@@ -739,6 +742,29 @@ async function topCharts(c, genre) {
   topCache.set(key, { t: Date.now(), v });
   return v;
 }
+// Recommendations of podcasts that are not subscribed (view 'Recommendations', setting recExternal), from the charts of the Apple directory
+// of the system country: 'Popular in <category>' for the categories the user listens to most (listening of the last 90 days, without a
+// history the categories of the subscriptions; at most 2), then 'Popular podcasts' (all categories). Subscribed podcasts, podcasts the user
+// excluded ('do not suggest again') and podcasts already shown in an earlier section are left out. Returns [] when offline.
+// Categories of the feeds are the English names of the Apple categories; CAT_GENRES maps them to the genre ids of the charts.
+const CAT_GENRES = { 'Arts': 1301, 'Business': 1321, 'Comedy': 1303, 'Education': 1304, 'Fiction': 1483, 'Government': 1511, 'History': 1487,
+  'Health & Fitness': 1512, 'Kids & Family': 1305, 'Leisure': 1502, 'Music': 1310, 'News': 1489, 'Religion & Spirituality': 1314, 'Science': 1533,
+  'Society & Culture': 1324, 'Sports': 1545, 'Technology': 1318, 'True Crime': 1488, 'TV & Film': 1309 };
+const EXT_ROW = 15;
+async function externalRecommendations() {
+  const since = (() => { const d = new Date(Date.now() - 90 * 864e5); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); })();
+  const score = new Map();
+  const addCats = (cats, w) => { for (const c of catsOf({ cats })) if (CAT_GENRES[c]) score.set(c, (score.get(c) || 0) + w); };
+  for (const r of all('SELECT s.cats, SUM(l.seconds) AS secs FROM listen_log l JOIN shows s ON s.id = l.show_id WHERE l.day >= ? GROUP BY l.show_id', since)) addCats(r.cats, r.secs);
+  if (!score.size) for (const r of all('SELECT cats FROM shows WHERE subscribed=1')) addCats(r.cats, 1);
+  const top = [...score.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([c]) => c);
+  const c = country(), shown = new Set(), out = [];
+  const fresh = (list) => visibleResults(list).filter((r) => !r.showId && !shown.has(r.feedUrl)).slice(0, EXT_ROW);
+  const add = (sec) => { if (sec.items.length >= 4) { sec.items.forEach((r) => shown.add(r.feedUrl)); out.push(sec); } };
+  for (const cat of top) { try { add({ key: 'extCat', genre: CAT_GENRES[cat], items: fresh(await topCharts(c, CAT_GENRES[cat])) }); } catch { /* offline */ } }
+  try { add({ key: 'extTop', items: fresh(await topCharts(c, 0)) }); } catch { /* offline */ }
+  return out;
+}
 // Prepares a result list for the UI: removes the podcasts the user does not want to be suggested any more, adds the rank (position in
 // the list) and showId = id of the subscribed show with the same feed address (null if not subscribed)
 function visibleResults(list) {
@@ -860,17 +886,17 @@ const MENU_EN = {
   about: 'About Podiverse', settings: 'Settings…', hide: 'Hide Podiverse', hideOthers: 'Hide Others', showAll: 'Show All', quit: 'Quit Podiverse',
   file: 'File', addFeed: 'Add Feed…', import: 'Import OPML…', export: 'Export OPML…', refresh: 'Refresh All', close: 'Close Window',
   edit: 'Edit', undo: 'Undo', redo: 'Redo', cut: 'Cut', copy: 'Copy', paste: 'Paste', selectAll: 'Select All',
-  view: 'View', home: 'Listen Now', discover: 'Discover', shows: 'Shows', latest: 'Latest Episodes', queue: 'Up Next', saved: 'Saved', downloads: 'Downloads',
+  view: 'View', home: 'Recommendations', discover: 'Discover', shows: 'Shows', latest: 'Latest Episodes', queue: 'Up Next', saved: 'Saved', downloads: 'Downloads',
   search: 'Search', stats: 'Statistics', fullscreen: 'Enter Full Screen',
   playback: 'Playback', playPause: 'Play/Pause', back: 'Skip Back', fwd: 'Skip Forward',
   window: 'Window', minimize: 'Minimize', zoom: 'Zoom', front: 'Bring All to Front',
 };
-let menuState = { labels: MENU_EN, discoverOn: true, stats: true };
+let menuState = { labels: MENU_EN, discoverOn: true, homeOn: true, stats: true };
 function buildMacMenu(update) {
   menuState = { ...menuState, ...update, labels: { ...MENU_EN, ...((update && update.labels) || menuState.labels) } };
   const L = menuState.labels;
   const cmd = (c) => () => send('menu:cmd', c);
-  const views = ['home', 'discover', 'shows', 'latest', 'queue', 'saved', 'downloads'].filter((v) => v !== 'discover' || menuState.discoverOn);
+  const views = ['home', 'discover', 'shows', 'latest', 'queue', 'saved', 'downloads'].filter((v) => (v !== 'discover' || menuState.discoverOn) && (v !== 'home' || menuState.homeOn));
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Podiverse', submenu: [
       { role: 'about', label: L.about }, { type: 'separator' },
@@ -1010,7 +1036,7 @@ function withSince(sc) {
   return { ...sc, since: ms === -1 ? settings.prevRefresh : ms ? Date.now() - ms : 0 };
 }
 
-// Worker thread for read-only queries that can take a while in large libraries (src/queryworker.js): the sections of 'Listen now',
+// Worker thread for read-only queries that can take a while in large libraries (src/queryworker.js): the sections of 'Recommendations',
 // the search in the subscribed shows and episode lists with a search text. Started on first use; jobs are matched by id. If the worker
 // fails, its open jobs are rejected - the caller then runs the query itself (see query()) - and a new one is started next time.
 let queryWorker = null, queryJob = 0;
@@ -1175,9 +1201,11 @@ function registerIpc() {
   handle('discover:unblockAll', () => { run('DELETE FROM discover_blocked'); });
 
   // Episode lists: count and (paginated) sections for the UI's virtual list; 'sc' describes the view (see scope() in db.js)
-  // Sections of the 'Listen now' view (see home.js); opts = { q, fields } (search of the view). Built in the query worker thread (see
+  // Sections of the 'Recommendations' view (see home.js); opts = { q, fields } (search of the view). Built in the query worker thread (see
   // query()); only if that fails, here.
   handle('home:sections', (opts) => query('home', { opts: opts || {} }, () => Home.build(db, opts || {})));
+  // Recommendations from outside the subscriptions (see externalRecommendations); loaded separately so that the own sections appear at once
+  handle('home:external', () => (settings.recExternal && settings.homeOn ? externalRecommendations() : []));
   // Episode lists (count and sections, see scope() in db.js): with a search text in the worker thread, otherwise here (fast with the indexes)
   handle('eps:count', (sc) => { const s = withSince(sc); return s && s.q ? query('count', { sc: s }, () => DB.count(db, s)) : DB.count(db, s); });
   handle('eps:range', (sc, off, lim) => { const s = withSince(sc); return s && s.q ? query('range', { sc: s, off, lim }, () => DB.range(db, s, off, lim)) : DB.range(db, s, off, lim); });
@@ -1351,6 +1379,15 @@ function registerIpc() {
     playing = !!d.playing; keepAwake();
     const icons = d.icons && typeof d.icons === 'object' ? Object.fromEntries(['back', 'play', 'pause', 'fwd'].filter((k) => /^data:image\/png;base64,/.test(d.icons[k] || '')).map((k) => [k, d.icons[k]])) : null;
     updateControls({ playing, hasEpisode: !!d.hasEpisode, ...(icons && Object.keys(icons).length === 4 ? { icons } : {}) });
+  });
+  // App icon in the color chosen in the settings (drawn by the UI, see applyAppIcon in app.js): the Dock icon on macOS, the window /
+  // taskbar icon on Windows and Linux. It applies while the program runs - the icon of the program file itself stays the original one.
+  ipcMain.handle('app:icon', (_e, dataUrl) => {
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,') || dataUrl.length > 4e6) return;
+    const img = nativeImage.createFromDataURL(dataUrl);
+    if (img.isEmpty()) return;
+    if (process.platform === 'darwin') { if (app.dock) app.dock.setIcon(img); }
+    else if (win && !win.isDestroyed()) win.setIcon(img);
   });
   // Brings the window to the front (click on a notification)
   ipcMain.handle('app:show', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });

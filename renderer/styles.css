@@ -115,7 +115,7 @@ h2.sec { font-size: 19px; margin: 26px 0 12px; display: flex; align-items: cente
 .tile .dot { position: absolute; top: 6px; right: 6px; min-width: 20px; height: 20px; border-radius: 10px; padding: 0 6px; background: var(--fill); color: #fff; font-size: 12px; font-weight: 700; display: grid; place-items: center; }
 .tile .vid { position: absolute; left: 6px; bottom: 6px; background: rgba(0,0,0,.6); color: #fff; border-radius: 4px; padding: 1px 4px; display: flex; }
 /* 'Continue listening': horizontally scrolling cards with a progress bar */
-/* 'Listen now': one section per row - heading with explanation, 'Show all' and arrow buttons on the right, then a horizontally
+/* 'Recommendations': one section per row - heading with explanation, 'Show all' and arrow buttons on the right, then a horizontally
    scrolling row of episode cards (its scroll bar is hidden, the arrows scroll; touchpads scroll sideways directly) */
 .home-sec { margin-bottom: 8px; }
 .home-h { display: flex; align-items: flex-end; gap: 10px; margin: 22px 0 10px; }
@@ -308,6 +308,9 @@ input[type=range]:hover::-webkit-slider-thumb { opacity: 1; }
 .seg button.on { background: var(--fill); color: #fff; }
 .set-check { display: flex; align-items: center; gap: 10px; padding: 12px 0 4px; border-top: 1px solid var(--line); cursor: pointer; }
 .set-check input { width: 16px; height: 16px; accent-color: var(--fill); }
+/* Option that belongs to the one above it (indented; dimmed while that one is off) */
+.set-check.sub { padding-left: 26px; border-top: 0; padding-top: 4px; }
+.set-check.off { opacity: .45; cursor: default; }
 .set-ver { margin-top: 14px; font-size: 12px; color: var(--fg2); text-align: right; }
 
 /* Selectable button colors. The values are chosen per light/dark mode so that white text on --fill and text in --accent stay readable. */

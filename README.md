@@ -34,7 +34,7 @@ npm run icon         # regenerate build/icon.png
 
 All three platforms can also be built on GitHub: the workflow `.github/workflows/build.yml` (Actions tab -> "Build" -> "Run workflow",
 or push a tag such as `v1.5.1`, or push to a `main-*` branch with `[build]` in the commit message) builds macOS (Apple silicon + Intel),
-Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v1.8.0`; building a version again
+Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v1.9.0`; building a version again
 replaces its files). Releases do not use the storage for Actions artifacts. The newest release is kept; older ones are deleted 7 days
 after a newer one appeared, at most 10 are kept (also daily, once the workflow is on the default branch).
 
@@ -44,7 +44,7 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
 ## Features
 
 - **Search**: the search field in the sidebar only searches - what it searches depends on the current view: Discover = the whole Apple podcast
-  directory, Shows = the subscribed shows, Latest episodes / Up next / Saved / Downloads / Listen now = the episodes of that view, show page = the
+  directory, Shows = the subscribed shows, Latest episodes / Up next / Saved / Downloads / Recommendations = the episodes of that view, show page = the
   episodes of that show. The placeholder names the searched area. The filters of the view still apply. The button in the search field chooses the searched fields: podcast names,
   episode titles and podcast descriptions (all three by default, at least one stays selected)
 - **Add feed**: "Add feed…" in the sidebar (above "Import OPML…") subscribes to a podcast by its feed URL - also when Discover is switched off
@@ -73,11 +73,16 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   settings (since the last update, 24 h, 48 h, 7 days (default), 14 days, last month, unlimited); "since the last update" means published after the
   full update before the most recent one, i.e. the episodes the most recent update brought
 - **Covers**: without a cover image a placeholder appears - a gradient of the chosen button color with the app logo in a paler shade of that color
-- **Listen now**: personal sections, each a scrolling row of episode cards (every episode appears only once; empty sections are hidden;
+- **Recommendations**: personal sections, each a scrolling row of episode cards (every episode appears only once; empty sections are hidden;
   logic in `src/home.js`): continue listening, up next, next episode of podcasts heard in order, new from your favorites (most listened in the
   last 30 days), not heard in a while, "because you like <category>" (other podcasts of your most listened categories), "new in <language>"
   (only with subscriptions in several languages, for languages with at least 5 podcasts, ranked by your listening habits), available offline,
-  for a short break (< 20 min), for the long haul (> 1 hour); without a listening history "new in your subscriptions"
+  for a short break (< 20 min), for the long haul (> 1 hour); without a listening history "new in your subscriptions".
+  Also podcasts from outside the subscriptions (after the first two sections, loaded separately): "popular in <category>" for the two
+  categories you listen to most and "popular podcasts", from the charts of the Apple directory of your country, without subscribed podcasts
+  and the ones you excluded (right click: subscribe / do not suggest again). The view and the outside recommendations can be switched off
+  (settings, tab "Interface", next to the view "Discover").
+- **App icon** in the chosen button color (Dock on macOS, window/taskbar on Windows and Linux, while the program runs)
 - **Chapters**: from the feed (Podlove `<psc:chapters>`), the chapter file of `<podcast:chapters>` (Podcasting 2.0) or the chapter marks
   (ID3 CHAP) of MP3 files (read from the downloaded file or the first bytes on the server). The player shows the current chapter after the
   podcast name and marks the chapters on the progress slider; the chapter list (button in the player or in the episode details) jumps to
@@ -144,7 +149,7 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   decoding and resizing happen in a Web Worker of the UI (`renderer/artworker.js`), so many new covers never block the program.
   Covers that cannot be loaded are not requested again for an hour.
 - Queries that can take longer in large libraries run in a worker thread with its own read-only database connection
-  (`src/queryworker.js`): the sections of "Listen now" (about 40 ms with 300,000 episodes), the search in "Shows" and all episode
+  (`src/queryworker.js`): the sections of "Recommendations" (about 40 ms with 300,000 episodes), the search in "Shows" and all episode
   lists with a search text. The program keeps responding while typing a search.
 - Local downloads are streamed with range support (seeking without loading).
 
@@ -164,8 +169,8 @@ src/sync.js        synchronisation across devices through a shared folder (runs 
 src/feeds.js       loading and storing feeds (network, encoding, database, duplicates, moved/unreachable feeds)
 src/feedparse.js   reading and repairing feeds and OPML files
 src/db.js          SQLite schema and queries (node:sqlite)
-src/home.js        sections of the 'Listen now' view (run in src/queryworker.js)
-src/queryworker.js worker thread for read-only queries (Listen now, searches)
+src/home.js        sections of the 'Recommendations' view (run in src/queryworker.js)
+src/queryworker.js worker thread for read-only queries (Recommendations, searches)
 src/feedworker.js  worker thread of the main process for feedparse.js
 src/preload.js     narrow, secured API for the UI
 renderer/          UI (index.html, styles.css, app.js, i18n-a.js/i18n-b.js = translations, artworker.js = cover resizing)

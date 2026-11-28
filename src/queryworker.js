@@ -1,6 +1,6 @@
 'use strict';
 // Worker thread for read-only queries that can take a while in large libraries, so that the main process - and with it the whole program -
-// never waits for them: the sections of 'Listen now' (home.js), the search in the subscribed shows and the episode lists with a search
+// never waits for them: the sections of 'Recommendations' (home.js), the search in the subscribed shows and the episode lists with a search
 // text (db.js). It has its own read-only connection to the database (possible at the same time as the main process's connection thanks
 // to the WAL journal). Message in: { id, file, op, args }; message out: { id, result } or { id, error }.
 const { parentPort } = require('worker_threads');

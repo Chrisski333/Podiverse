@@ -364,11 +364,16 @@ const NAV = [
   { id: 'downloads', label: 'nav.downloads', icon: 'download' },
 ];
 // Rebuilds the sidebar in the current language
+// Views that can be switched off in the settings: 'Recommendations' (homeOn) and 'Discover' (discoverOn)
+const viewOn = (id) => (id === 'discover' ? SET.discoverOn !== false : id === 'home' ? SET.homeOn !== false : true);
+// The view to show instead of a switched off one, and at program start: 'Recommendations', otherwise the shows; without subscriptions
+// 'Discover' (if it is on)
+const startView = () => (!state.shows.length && viewOn('discover') ? 'discover' : viewOn('home') ? 'home' : 'shows');
 function buildNav() {
   const nav = $('#nav'); nav.replaceChildren();
   for (const n of NAV) {
     if (n.h) { nav.append(h('div', { class: 'nav-h' }, t(n.h))); continue; }
-    if (n.id === 'discover' && SET.discoverOn === false) continue; // switched off in the settings
+    if (!viewOn(n.id)) continue; // switched off in the settings
     nav.append(h('button', { class: 'nav-i', 'data-nav': n.id, onclick: () => go({ name: n.id }) }, ic(n.icon, 18), t(n.label), h('span', { class: 'badge', id: 'bd-' + n.id })));
   }
 }
@@ -389,8 +394,8 @@ function disposeView() {
 // A video shown in the large stage would cover the view, so navigating switches it to the small window (keepStage: rebuilding the
 // same view, e.g. after a language change or new data, leaves it alone).
 async function go(route, { replace = false, keepStage = false } = {}) {
-  // 'Discover' is switched off in the settings: go to the start page instead
-  if (route.name === 'discover' && SET.discoverOn === false) route = { name: 'home' };
+  // A view that is switched off in the settings: go to the start view instead
+  if (!viewOn(route.name)) route = { name: viewOn('home') ? 'home' : 'shows' };
   if (!keepStage && state.stageMode === 'big') setStageMode('mini');
   if (!replace && state.route) state.history.push(state.route);
   state.route = route;
@@ -404,7 +409,7 @@ async function go(route, { replace = false, keepStage = false } = {}) {
   paintTopbar();
 }
 // Back to the previous view (or to the start page)
-function back() { const r = state.history.pop(); if (r) go(r, { replace: true }); else go({ name: 'home' }, { replace: true }); }
+function back() { const r = state.history.pop(); if (r) go(r, { replace: true }); else go({ name: startView() }, { replace: true }); }
 // Rebuild the current view (e.g. after a language change)
 const rerender = () => go(state.route, { replace: true, keepStage: true });
 
@@ -752,8 +757,8 @@ function showByline(s) {
 // Notice shown when nothing is subscribed yet
 const emptyLibrary = () => h('div', { class: 'empty' }, ic('shows', 44), h('h3', null, t('empty.lib')), t('empty.libSub'), SET.discoverOn === false ? null : h('div', { style: 'margin-top:16px' }, h('button', { class: 'btn', onclick: () => go({ name: 'discover' }) }, t('empty.discover'))));
 
-/* ---- 'Listen now' ---- */
-// Heading, explanation and 'Show all' target of the sections of 'Listen now' (keys as in home.js)
+/* ---- 'Recommendations' ---- */
+// Heading, explanation and 'Show all' target of the sections of 'Recommendations' (keys as in home.js)
 const HOME_SECS = {
   continue: { title: () => t('v.continue') },
   queue: { title: () => t('nav.queue'), all: 'queue' },
@@ -767,7 +772,23 @@ const HOME_SECS = {
   offline: { title: () => t('home.offline'), all: 'downloads' },
   forgotten: { title: () => t('home.forgotten'), sub: () => t('home.forgottenSub') },
   newSubs: { title: () => t('home.newSubs'), all: 'latest' },
+  // from outside the subscriptions: 'Show all' opens the charts of the category in 'Discover' (if it is on)
+  extCat: { title: (s) => t('home.extCat', { c: t('genre.' + s.genre) }), sub: () => t('home.extSub'), podcasts: true, allFn: (s) => { state.disc.genre = s.genre; saveDisc(); go({ name: 'discover' }); } },
+  extTop: { title: () => t('home.extTop'), sub: () => t('home.extSub'), podcasts: true, allFn: () => { state.disc.genre = 0; saveDisc(); go({ name: 'discover' }); } },
 };
+// Card of a podcast that is not subscribed (recommendations from outside): click opens its page (preview), right click offers to
+// subscribe or not to suggest it again
+function podCard(r) {
+  const open = async () => { toast(t('disc.loadShow')); try { const id = await api.shows.preview(r.feedUrl); go({ name: 'show', id }); } catch (e) { toast(t('disc.feedErr', { e: errText(e) })); } };
+  const card = h('div', { class: 'card pod', oncontextmenu: (ev) => { ev.preventDefault(); popup(ev.clientX, ev.clientY, [
+    { label: t('disc.sub'), icon: 'plus', run: async () => { const x = await api.shows.subscribe(r.feedUrl); await loadShows(); updateBadges(); toast(x && x.duplicate ? t('dupe.already', { t: x.title || r.title }) : t('disc.added', { t: r.title })); card.remove(); } },
+    { label: t('disc.block'), icon: 'trash', run: async () => { await api.discover.block(r.feedUrl, r.title); card.remove(); } },
+  ]); } },
+  h('div', { class: 'cwrap', onclick: open }, cover(r.image)),
+  h('div', { class: 't', title: r.title, onclick: open }, r.title),
+  h('div', { class: 'a' }, r.author || ''));
+  return card;
+}
 // Card of an episode: cover (click plays, a started episode shows its progress), title (click opens the details), podcast and length;
 // right click opens the episode menu
 function homeCard(e) {
@@ -783,7 +804,7 @@ function homeCard(e) {
 // The arrows scroll by the visible width; they are disabled at the start/end of the row and hidden if everything fits.
 function homeRow(sec) {
   const def = HOME_SECS[sec.key] || { title: () => sec.key };
-  const row = h('div', { class: 'hscroll' }, sec.items.map(homeCard));
+  const row = h('div', { class: 'hscroll' }, sec.items.map(def.podcasts ? podCard : homeCard));
   const prev = h('button', { class: 'icon-btn', title: t('home.prev'), html: icon('chevron', 16), onclick: () => row.scrollBy({ left: -row.clientWidth * 0.9, behavior: 'smooth' }) });
   const next = h('button', { class: 'icon-btn flip', title: t('home.next'), html: icon('chevron', 16), onclick: () => row.scrollBy({ left: row.clientWidth * 0.9, behavior: 'smooth' }) });
   const arrows = h('div', { class: 'arrows' }, prev, next);
@@ -798,23 +819,30 @@ function homeRow(sec) {
     h('div', { class: 'home-h' },
       h('div', null, h('h2', { class: 'sec' }, def.title(sec)), def.sub ? h('div', { class: 'home-sub' }, def.sub(sec)) : null),
       h('span', { class: 'grow' }),
-      def.all ? h('button', { class: 'link-btn', onclick: () => go({ name: def.all }) }, t('home.all')) : null, arrows),
+      def.all ? h('button', { class: 'link-btn', onclick: () => go({ name: def.all }) }, t('home.all')) : null,
+      def.allFn && viewOn('discover') ? h('button', { class: 'link-btn', onclick: () => def.allFn(sec) }, t('home.all')) : null, arrows),
     row);
 }
 
-// home = 'Listen now' · shows = show overview · latest/saved/downloads/queue = episode lists · show = show page · discover = search/charts
+// home = 'Recommendations' · shows = show overview · latest/saved/downloads/queue = episode lists · show = show page · discover = search/charts
 const VIEWS = {
   // Start page: 'Continue listening' (started episodes) and new unplayed episodes
   // With a search text both parts only show the matching episodes.
   // The sections come from the main process (see home.js), each as a horizontally scrolling row of episode cards.
+  // Podcasts from outside the subscriptions (setting recExternal, see externalRecommendations in main.js) are loaded separately: they need
+  // the internet and must not delay the own sections. They are placed after the first two own sections (without a search text).
   async home(route) {
     const { q, fields } = searchOf(route);
     const page = h('div', { class: 'page' }, pageHead(t('nav.home'), searchSub(q)));
     main.append(page);
-    if (!state.shows.length) { page.append(emptyLibrary()); return; }
+    const ext = !q && SET.recExternal !== false ? api.home.external().catch(() => []) : Promise.resolve([]);
+    const extHost = h('div');
+    const fillExt = async () => { for (const sec of await ext) if (extHost.isConnected) extHost.append(homeRow(sec)); };
+    if (!state.shows.length) { page.append(emptyLibrary(), extHost); fillExt(); return; }
     const sections = await api.home.sections({ q, fields });
-    if (!sections.length) { page.append(q ? noHits(q) : h('div', { class: 'empty' }, t('v.uptodate'))); return; }
-    for (const sec of sections) page.append(homeRow(sec));
+    if (!sections.length) { page.append(q ? noHits(q) : h('div', { class: 'empty' }, t('v.uptodate')), extHost); fillExt(); return; }
+    sections.forEach((sec, i) => { page.append(homeRow(sec)); if (i === Math.min(1, sections.length - 1)) page.append(extHost); });
+    fillExt();
   },
 
   // Show overview with filter bar. draw() draws the grid according to the current filter, bar() builds the filter bar, changed() = save + update both.
@@ -1843,7 +1871,7 @@ $('#btn-import').onclick = startImport;
 /* ================= Search ================= */
 // The search field only searches; what it searches depends on the current view:
 //   Discover            the whole Apple podcast directory (charts are replaced by the search results)
-//   Listen now          the started and the new episodes shown there
+//   Recommendations          the started and the new episodes shown there
 //   Shows               the subscribed shows
 //   Latest episodes, Up next, Saved, Downloads   the episodes of that view
 //   show page           the episodes of that show
@@ -2057,7 +2085,7 @@ function updateMenu() {
     playback: k('playback'), playPause: k('playPause'), back: t('p.back', { n: SET.skipBack }), fwd: t('p.fwd', { n: SET.skipFwd }),
     window: k('window'), minimize: k('minimize'), zoom: k('zoom'), front: k('front') };
   for (const v of ['home', 'discover', 'shows', 'latest', 'queue', 'saved', 'downloads']) labels[v] = t('nav.' + v);
-  api.setMenu({ labels, discoverOn: SET.discoverOn !== false, stats: SET.stats !== false });
+  api.setMenu({ labels, discoverOn: viewOn('discover'), homeOn: viewOn('home'), stats: SET.stats !== false });
 }
 // Commands of the menu, the Dock menu (macOS), the taskbar buttons (Windows) and the keyboard shortcuts: they do the same as the
 // matching buttons
@@ -2072,13 +2100,13 @@ function menuCommand(c) {
 }
 api.on('menu:cmd', menuCommand);
 // Windows and Linux have no menu bar: the shortcuts of the macOS menu work there with Ctrl - Ctrl+F search, Ctrl+, settings,
-// Ctrl+N add feed, Ctrl+R or F5 refresh all, Ctrl+1...7 the views (as in the menu, without 'Discover' if it is switched off),
+// Ctrl+N add feed, Ctrl+R or F5 refresh all, Ctrl+1...7 the views (as in the menu, without the views that are switched off),
 // Ctrl+Left/Right skip (not inside text fields, where these keys move the cursor by words)
 if (api.platform !== 'darwin') document.addEventListener('keydown', (e) => {
   if (e.key === 'F5' && !e.ctrlKey && !e.altKey) { e.preventDefault(); menuCommand('refresh'); return; }
   if (!e.ctrlKey || e.altKey || e.metaKey) return;
   const inText = /INPUT|TEXTAREA/.test(document.activeElement.tagName) && !['range', 'checkbox'].includes(document.activeElement.type);
-  const views = NAV.filter((n) => n.id && (n.id !== 'discover' || SET.discoverOn !== false)).map((n) => n.id);
+  const views = NAV.filter((n) => n.id && viewOn(n.id)).map((n) => n.id);
   const k = e.key.toLowerCase();
   let c = { f: 'search', ',': 'settings', n: 'addFeed', r: 'refresh' }[k];
   if (!c && /^[1-9]$/.test(k) && views[+k - 1]) c = 'nav:' + views[+k - 1];
@@ -2117,7 +2145,32 @@ const LATEST_KEYS = ['refresh', '24h', '48h', '7d', '14d', '1m', 'all'];
 let SET = { dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, systemLangs: [] };
 const ACCENT_KEYS = ['purple', 'blue', 'teal', 'green', 'orange', 'red', 'pink'];
 // Button color: sets data-accent on the <html> element; the matching colors are in styles.css
-function applyAccent() { document.documentElement.dataset.accent = SET.accent || 'teal'; }
+function applyAccent() { document.documentElement.dataset.accent = SET.accent || 'teal'; applyAppIcon(); }
+// App icon in the button color (Dock icon on macOS, window/taskbar icon on Windows and Linux; see 'app:icon' in main.js): the logo of
+// build/icon.png - white P with sound waves on a rounded square - drawn with a gradient of the color. Teal is the original icon; it is
+// only drawn after another color was chosen (so that the original icon of the program stays as long as nothing changed).
+const ICON_GRADIENTS = { teal: ['#18c4b2', '#09467a'], purple: ['#c46cf5', '#4a1d9e'], blue: ['#3fa6ff', '#0b3696'], green: ['#3fcf6b', '#0b5a3c'],
+  orange: ['#ffa53d', '#b2340a'], red: ['#ff6b6b', '#94142e'], pink: ['#ff72b6', '#991062'] };
+let iconAccent = 'teal';
+async function applyAppIcon() {
+  const k = ICON_GRADIENTS[SET.accent] ? SET.accent : 'teal';
+  if (k === iconAccent) return;
+  iconAccent = k;
+  try { api.setAppIcon(await appIconPng(k)); } catch { /* the icon stays as it is */ }
+}
+// The icon of a color as PNG (data URL, 512 x 512)
+async function appIconPng(k) {
+  const [a, b] = ICON_GRADIENTS[k] || ICON_GRADIENTS.teal;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs>
+    <rect width="512" height="512" rx="92" fill="url(#g)"/>
+    <circle cx="190" cy="205" r="78" fill="#fff"/><path d="M112 205h40v175a20 20 0 0 1-40 0z" fill="#fff"/>
+    <g fill="none" stroke="#fff" stroke-width="22" stroke-linecap="round"><path d="M277.7 126A118 118 0 0 1 277.7 284"/>
+    <path d="M311.9 95.3A164 164 0 0 1 311.9 314.7" stroke-opacity=".8"/><path d="M346.1 64.5A210 210 0 0 1 346.1 345.5" stroke-opacity=".58"/></g></svg>`;
+  const img = new Image(); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); await img.decode();
+  const c = document.createElement('canvas'); c.width = c.height = 512; c.getContext('2d').drawImage(img, 0, 0, 512, 512);
+  return c.toDataURL('image/png');
+}
 // Applies the language: choose dictionary (system language or fixed choice), relabel fixed texts, skip buttons, sidebar etc.
 function applyLang() {
   setLang(SET.lang === 'auto' ? systemLang(SET.systemLangs) : SET.lang);
@@ -2132,8 +2185,10 @@ function applyLang() {
 // Stores a change in the main process and adopts the confirmed values
 async function saveSetting(patch) { SET = { ...SET, ...(await api.settings.set(patch)) }; }
 // Settings window with six tabs; changes take effect immediately:
-//   Interface: language, appearance (system/light/dark), button color
-//   Podcasts:  update interval, period of 'Latest episodes', update at startup, ask before unsubscribing, 'Discover' on/off, the podcasts hidden from 'Discover' (reset button, only while 'Discover' is on and there are any)
+//   Interface: language, appearance (system/light/dark), button color, the views 'Recommendations' (with or without podcasts from outside
+//              the subscriptions) and 'Discover' on/off
+//   Podcasts:  update interval, period of 'Latest episodes', update at startup, ask before unsubscribing, the podcasts hidden from 'Discover'
+//              and the recommendations (reset button, only while one of them is on and there are any)
 //   Downloads: download folder and parallelism, delete downloads after playing
 //   Notifications: new episodes, finished downloads, next episode starts (plus a hint on the per-podcast switch in the info window)
 //   Sync:      synchronisation across devices (see syncSection)
@@ -2167,19 +2222,30 @@ async function openSettings() {
     panel('ui',
       row(t('set.lang'), sel(SET.lang, [['auto', t('set.langAuto', { l: sysName })], ...LANG_ORDER.map((c) => [c, I18N[c]._name])], async (v) => { await saveSetting({ lang: v }); applyLang(); rerender(); openSettings(); })),
       row(t('set.theme'), seg),
-      row(t('set.accent'), h('div', { class: 'swatches' }, ACCENT_KEYS.map((k) => h('button', { class: 'sw' + (k === SET.accent ? ' on' : ''), 'data-accent': k, title: t('acc.' + k), 'aria-label': t('acc.' + k), onclick: async () => { await saveSetting({ accent: k, accentChosen: true }); applyAccent(); openSettings(); } }))))),
-    // Tab 'Podcasts': update interval, period of 'Latest episodes', update at startup, 'Discover' on/off, hidden podcasts (reset only while 'Discover' is on and there are any)
+      row(t('set.accent'), h('div', { class: 'swatches' }, ACCENT_KEYS.map((k) => h('button', { class: 'sw' + (k === SET.accent ? ' on' : ''), 'data-accent': k, title: t('acc.' + k), 'aria-label': t('acc.' + k), onclick: async () => { await saveSetting({ accent: k, accentChosen: true }); applyAccent(); openSettings(); } })))),
+      // Views: 'Recommendations' (below it, indented: also podcasts from outside the subscriptions - only while the view is on) and 'Discover'
+      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(viewOn('home') ? { checked: '' } : {}), onchange: async (ev) => {
+        await saveSetting({ homeOn: ev.target.checked }); applyDiscoverUI();
+        if (state.route && !viewOn(state.route.name)) go({ name: startView() }, { replace: true });
+        openSettings();
+      } }), t('set.homeOn')),
+      h('label', { class: 'set-check sub' + (viewOn('home') ? '' : ' off') }, h('input', { type: 'checkbox', ...(SET.recExternal !== false ? { checked: '' } : {}), ...(viewOn('home') ? {} : { disabled: '' }), onchange: async (ev) => {
+        await saveSetting({ recExternal: ev.target.checked });
+        if (state.route && state.route.name === 'home') rerender();
+        openSettings();
+      } }), t('set.recExternal')),
+      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(viewOn('discover') ? { checked: '' } : {}), onchange: async (ev) => {
+        await saveSetting({ discoverOn: ev.target.checked }); applyDiscoverUI();
+        if (state.route && !viewOn(state.route.name)) go({ name: startView() }, { replace: true });
+        openSettings();
+      } }), t('set.discover'))),
+    // Tab 'Podcasts': update interval, period of 'Latest episodes', update at startup, ask before unsubscribing, hidden podcasts (reset only while 'Discover' or the outside recommendations are on and there are any)
     panel('pod',
       row(t('set.upd'), sel(SET.interval, INTERVAL_KEYS.map((k) => [k, t('set.upd' + k[0].toUpperCase() + k.slice(1))]), (v) => saveSetting({ interval: v }))),
       row(t('set.latest'), sel(SET.latestRange || '7d', LATEST_KEYS.map((k) => [k, t('set.lat.' + k)]), async (v) => { await saveSetting({ latestRange: v }); if (state.route && state.route.name === 'latest') rerender(); })),
       h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.onStart ? { checked: '' } : {}), onchange: (ev) => saveSetting({ onStart: ev.target.checked }) }), t('set.onStart')),
-      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.discoverOn !== false ? { checked: '' } : {}), onchange: async (ev) => {
-        await saveSetting({ discoverOn: ev.target.checked }); applyDiscoverUI();
-        if (state.route && state.route.name === 'discover' && SET.discoverOn === false) go({ name: 'home' }, { replace: true });
-        openSettings();
-      } }), t('set.discover')),
       h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.confirmUnsub !== false ? { checked: '' } : {}), onchange: (ev) => saveSetting({ confirmUnsub: ev.target.checked }) }), t('set.confirmUnsub')),
-      hiddenN && SET.discoverOn !== false ? row(t('set.hidden', { n: hiddenN }), h('button', { class: 'btn sec sm', onclick: async () => { await api.discover.unblockAll(); openSettings(); } }, t('flt.reset'))) : null),
+      hiddenN && (viewOn('discover') || (viewOn('home') && SET.recExternal !== false)) ? row(t('set.hidden', { n: hiddenN }), h('button', { class: 'btn sec sm', onclick: async () => { await api.discover.unblockAll(); openSettings(); } }, t('flt.reset'))) : null),
     // Tab 'Downloads': download folder, parallel downloads, delete after playing
     panel('dl',
       row(t('set.dlDir'), h('div', { class: 'dirctl' },
@@ -2291,7 +2357,8 @@ api.on('settings:changed', (s) => {
   applyAccent(); applyDiscoverUI(); applyStatsUI(); updateSkipUI();
   if (SET.lang !== langBefore) { applyLang(); rerender(); }
   else if (state.route && state.route.name === 'latest') rerender(); // (the period of 'Latest episodes' may have changed)
-  if (state.route && state.route.name === 'discover' && SET.discoverOn === false) go({ name: 'home' }, { replace: true });
+  if (state.route && !viewOn(state.route.name)) go({ name: startView() }, { replace: true });
+  else if (state.route && state.route.name === 'home') rerender(); // (recommendations from outside the subscriptions on/off)
   if (document.querySelector('.sheet.set')) openSettings();
 });
 // Values of another device were taken over: the loaded, paused episode jumps to the new position (the lists are reloaded by 'data:changed')
@@ -2333,7 +2400,7 @@ setIcon('#btn-settings', 'gear', 20);
   await Promise.all([loadShows(), queueRefresh()]);
   (await api.dl.active()).forEach((d) => state.dl.set(d.id, d));
   updateBadges();
-  await go({ name: state.shows.length || SET.discoverOn === false ? 'home' : 'discover' }, { replace: true });
+  await go({ name: startView() }, { replace: true });
   // restore the last played episode (paused)
   try { const last = Number(localStorage.getItem('lastEp')); if (last) playEpisode(last, { autostart: false }); } catch {}
 })();

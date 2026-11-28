@@ -95,7 +95,7 @@ CREATE INDEX IF NOT EXISTS idx_ep_date ON episodes(pub_date DESC);
 CREATE INDEX IF NOT EXISTS idx_ep_dl ON episodes(dl_at DESC) WHERE dl_state IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_ep_saved ON episodes(saved_at DESC) WHERE saved = 1;
 CREATE INDEX IF NOT EXISTS idx_ep_cont ON episodes(last_played DESC) WHERE position > 5 AND played = 0;
--- Last listening per podcast ('Listen now': next episode, not heard in a while)
+-- Last listening per podcast ('Recommendations': next episode, not heard in a while)
 CREATE INDEX IF NOT EXISTS idx_ep_heard ON episodes(show_id, last_played) WHERE last_played IS NOT NULL;
 
 -- Listening statistics: seconds listened per day and episode. Deliberately without a foreign key so that the statistics survive even if a show is removed later.
