@@ -386,6 +386,8 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 
 /* Period drop-down of the statistics, download folder row and small buttons in the settings */
 .sel.period { width: 100%; max-width: none; height: 36px; }
+/* In the (wide) settings window the select boxes may show longer texts in full */
+.sheet.set .set-row .sel { max-width: 360px; }
 .dirctl { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .dirp { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg2); font-size: 13px; }
 .btn.sm { padding: 4px 10px; font-size: 13px; }
@@ -483,3 +485,19 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 .person-shows { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 20px 18px; }
 /* Notice of a new version at the bottom of the sidebar */
 .link.upd { color: var(--accent); font-weight: 600; }
+
+/* Pull to refresh: circular arrow below the top bar of the main area (see 'Pull to refresh' in app.js) */
+#ptr { position: fixed; z-index: 29; width: 36px; height: 36px; border-radius: 18px; display: grid; place-items: center; background: var(--bg2);
+  color: var(--fg2); box-shadow: var(--shadow); opacity: 0; pointer-events: none; transition: opacity .15s; }
+#ptr:not(.on) { visibility: hidden; }
+#ptr.ready { color: var(--accent); }
+#ptr.spin svg { animation: ptr-spin .8s linear infinite; }
+@keyframes ptr-spin { to { transform: rotate(360deg); } }
+/* Window 'About Podiverse' */
+.sheet.about { width: min(340px, 92vw); text-align: center; padding: 26px 24px 22px; }
+.about-icon { width: 128px; height: 128px; display: block; margin: 0 auto 6px; }
+.sheet.about h2 { margin: 0 0 4px; font-size: 20px; }
+.about-ver { color: var(--fg2); font-size: 13px; }
+.about-desc { margin: 14px 0 10px; font-size: 13px; }
+.about-copy { color: var(--fg2); font-size: 12px; }
+.set-ver .link-btn { color: inherit; font-size: inherit; }

@@ -18,3 +18,6 @@ desktop.ini
 
 # Local Claude Code settings
 .claude/settings.local.json
+
+# Key of the Podcast Index directory, written by the build from the repository secrets (see .github/workflows/build.yml)
+src/pikey.json

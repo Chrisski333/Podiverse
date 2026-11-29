@@ -1,6 +1,6 @@
 {
   "name": "podiverse",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "description": "Podiverse - subscribe to, download and listen to podcasts (audio and video)",
   "main": "src/main.js",
   "scripts": {
@@ -46,7 +46,7 @@
       ],
       "category": "public.app-category.entertainment",
       "darkModeSupport": true,
-      "icon": "build/icon.png"
+      "icon": "build/icon-mac.png"
     },
     "linux": {
       "target": [

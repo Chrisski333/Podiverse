@@ -34,7 +34,7 @@ npm run icon         # regenerate build/icon.png
 
 All three platforms can also be built on GitHub: the workflow `.github/workflows/build.yml` (Actions tab -> "Build" -> "Run workflow",
 or push a tag such as `v1.5.1`, or push to a `main-*` branch with `[build]` in the commit message) builds macOS (Apple silicon + Intel),
-Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v1.9.0`; building a version again
+Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v1.9.1`; building a version again
 replaces its files). Releases do not use the storage for Actions artifacts. The newest release is kept; older ones are deleted 7 days
 after a newer one appeared, at most 10 are kept (also daily, once the workflow is on the default branch).
 
@@ -48,7 +48,11 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   episodes of that show. The placeholder names the searched area. The filters of the view still apply. The button in the search field chooses the searched fields: podcast names,
   episode titles and podcast descriptions (all three by default, at least one stays selected)
 - **Add feed**: "Add feed…" in the sidebar (above "Import OPML…") subscribes to a podcast by its feed URL - also when Discover is switched off
-- **Discover**: top charts (per country and category, up to 200) and search in the Apple directory. For a search the country can be
+- **Discover**: top charts (per country and category, up to 200) and search in the Apple directory and/or Podcast Index (settings, tab
+  "Podcasts", default both: the lists are merged alternately, the same podcast appears once; Podcast Index adds its trending podcasts of
+  the country's language and searches podcast names and publishers). The Podcast Index key is written into the build from the repository
+  secrets `PODCASTINDEX_KEY` / `PODCASTINDEX_SECRET` (`src/pikey.json`, not in the repository; for development the environment variables of
+  the same names). For a search the country can be
   "All countries" (default): Apple has no list across all countries, so the search asks several large storefronts and merges the results.
   Results can be filtered (category, hide subscribed) and sorted; subscribed podcasts are marked with a check mark. Right click on a podcast: subscribe / unsubscribe,
   information, or "do not suggest again" (the list of hidden podcasts can be reset in the settings). The whole view can be switched off in the settings
@@ -82,7 +86,12 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   categories you listen to most and "popular podcasts", from the charts of the Apple directory of your country, without subscribed podcasts
   and the ones you excluded (right click: subscribe / do not suggest again). The view and the outside recommendations can be switched off
   (settings, tab "Interface", next to the view "Discover").
-- **App icon** in the chosen button color (Dock on macOS, window/taskbar on Windows and Linux, while the program runs)
+- **App icon** in the chosen button color: on macOS the Dock icon and the icon of the app itself (custom icon as with "Get Info", so the
+  Dock at the start, the Finder and Launchpad show it too; in the shape of macOS icons), on Windows the window icon and the icon of the
+  shortcuts (start menu, desktop, pinned to the taskbar - the taskbar shows the icon of the start menu shortcut), on Linux the window
+  icon. "About Podiverse" (macOS menu, version line in the settings) shows it as well.
+- **Pull to refresh**: at the top of a view, pull further down (touchpad, mouse wheel or touch screen) - updates all podcasts, on a show
+  page that show, in "Discover" the list.
 - **Chapters**: from the feed (Podlove `<psc:chapters>`), the chapter file of `<podcast:chapters>` (Podcasting 2.0) or the chapter marks
   (ID3 CHAP) of MP3 files (read from the downloaded file or the first bytes on the server). The player shows the current chapter after the
   podcast name and marks the chapters on the progress slider; the chapter list (button in the player or in the episode details) jumps to
@@ -164,6 +173,7 @@ Inside `Downloads/` (or the chosen download folder) the episodes are stored as `
 ```
 src/main.js        main process: window, IPC, downloads, statistics, OPML, protocols; hands out update jobs
 src/updater.js     update process: updates/subscribes podcasts (separate process)
+src/podcastindex.js client of the Podcast Index directory (signed requests, search, trending)
 src/extras.js      chapters and transcripts: loading (with cache), reading (JSON, ID3, WebVTT, SRT, HTML)
 src/sync.js        synchronisation across devices through a shared folder (runs in the update process)
 src/feeds.js       loading and storing feeds (network, encoding, database, duplicates, moved/unreachable feeds)

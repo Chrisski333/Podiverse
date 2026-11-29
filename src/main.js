@@ -15,6 +15,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const os = require('os');
+const { execFile } = require('child_process');
 const { Readable, Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 const { Worker } = require('worker_threads');
@@ -23,6 +24,7 @@ const DB = require('./db');
 const Home = require('./home');
 const Feeds = require('./feeds');
 const Extras = require('./extras');
+const PodcastIndex = require('./podcastindex');
 
 // Register the custom URL schemes (must happen before the 'ready' event):
 //   podiverse-media://  serves downloaded episodes (with Range support so that seeking works)
@@ -72,12 +74,13 @@ const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
 // syncDir = folder of the synchronisation across devices ('' = off, see sync.js), deviceId = random id of this device for the synchronisation,
 // syncSettings = also synchronise the settings of SYNCED_SETTINGS, setTs = time stamps of their last change { key: ms },
 // updateCheck = look for a new version of Podiverse (see the section 'Update notice'), updateLast = time of the last automatic check,
-// homeOn = the view 'Recommendations' is available, recExternal = it also recommends podcasts that are not subscribed (Apple directory)
-const DEFAULTS = { syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, homeOn: true, recExternal: true, notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
+// homeOn = the view 'Recommendations' is available, recExternal = it also recommends podcasts that are not subscribed (podcast directories),
+// dirSource = podcast directories of 'Discover' and the recommendations: 'both', 'apple' or 'pi' (Podcast Index)
+const DEFAULTS = { syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, homeOn: true, recExternal: true, dirSource: 'both', notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
 // Settings that are synchronised across devices if syncSettings is on. Not synchronised are the ones that belong to a device: folders
 // (downloads, synchronisation), parallel downloads (depends on the connection), the device id and the times of the last updates.
 const SYNCED_SETTINGS = ['lang', 'theme', 'accent', 'accentChosen', 'skipBack', 'skipFwd', 'interval', 'onStart', 'autoDeleteDl', 'discoverOn',
-  'latestRange', 'confirmUnsub', 'notifyNew', 'notifyDl', 'notifyNext', 'stats', 'updateCheck', 'homeOn', 'recExternal'];
+  'latestRange', 'confirmUnsub', 'notifyNew', 'notifyDl', 'notifyNext', 'stats', 'updateCheck', 'homeOn', 'recExternal', 'dirSource'];
 // Current settings in memory (saved to settings.json on every change)
 let settings = { ...DEFAULTS, setTs: {} };
 // Path of the settings file inside the data folder
@@ -124,6 +127,7 @@ function setSettings(p, save = true, opts = {}) {
   if (typeof p.updateCheck === 'boolean') settings.updateCheck = p.updateCheck;
   if (typeof p.homeOn === 'boolean') settings.homeOn = p.homeOn;
   if (typeof p.recExternal === 'boolean') settings.recExternal = p.recExternal;
+  if (['both', 'apple', 'pi'].includes(p.dirSource)) settings.dirSource = p.dirSource;
   if (Number.isFinite(p.updateLast)) settings.updateLast = p.updateLast;
   const changed = SYNCED_SETTINGS.filter((k) => settings[k] !== before[k]);
   for (const k of changed) settings.setTs[k] = opts.ts && Number.isFinite(opts.ts[k]) ? opts.ts[k] : Date.now();
@@ -144,7 +148,7 @@ function applyTheme() {
 }
 // Settings that are passed on to the UI (including the system languages for automatic language detection, and the program version)
 const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'teal', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn, latestRange: settings.latestRange, confirmUnsub: settings.confirmUnsub,
-  notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext, syncDir: settings.syncDir, syncSettings: settings.syncSettings, updateCheck: settings.updateCheck, homeOn: settings.homeOn, recExternal: settings.recExternal,
+  notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext, syncDir: settings.syncDir, syncSettings: settings.syncSettings, updateCheck: settings.updateCheck, homeOn: settings.homeOn, recExternal: settings.recExternal, dirSource: settings.dirSource, piAvailable: PI.available(),
   systemLangs: [...app.getPreferredSystemLanguages(), app.getLocale()], version: app.getVersion() });
 // Start time of the program (for the delayed catch-up update)
 const STARTED = Date.now();
@@ -353,6 +357,64 @@ function updateTick() {
   if (updateInfo && Date.now() - settings.updateLast < 864e5 - 60e3) return;
   setSettings({ updateLast: Date.now() });
   checkUpdate();
+}
+
+/* ---------- App icon in the button color ---------- */
+// The UI draws the icon (PNG, 512 px; on macOS 1024 px in the shape of macOS icons, with margin and shadow) and passes it here:
+//   macOS    Dock icon of the running program (app.dock.setIcon), and as the custom icon of the app itself (as with 'Get Info' in the
+//            Finder: NSWorkspace setIcon via osascript), so that the Dock at the start, the Finder and Launchpad show it too
+//   Windows  window icon, and the icon of the program's shortcuts (start menu, desktop, pinned to the taskbar): Windows shows the icon of
+//            the start menu shortcut in the taskbar, because Podiverse uses its own app id (setAppUserModelId). The icon is stored as an .ico
+//            file with a name per color (a new name, so that the icon cache of Windows does not keep the old picture).
+//   Linux    window icon
+// Teal (accent 'teal') is the original icon: the custom icon of the app is removed again and the shortcuts get the icon of the program file.
+const ICON_DIR = () => path.join(app.getPath('userData'), 'Icons');
+// .ico file with PNG images of several sizes (Windows Vista and later read PNG inside .ico)
+function icoFrom(img) {
+  const pngs = [256, 64, 48, 32, 24, 16].map((n) => ({ n, data: img.resize({ width: n, height: n, quality: 'best' }).toPNG() }));
+  const head = Buffer.alloc(6 + 16 * pngs.length);
+  head.writeUInt16LE(0, 0); head.writeUInt16LE(1, 2); head.writeUInt16LE(pngs.length, 4);
+  let off = head.length;
+  pngs.forEach(({ n, data }, i) => {
+    const o = 6 + 16 * i;
+    head.writeUInt8(n >= 256 ? 0 : n, o); head.writeUInt8(n >= 256 ? 0 : n, o + 1); head.writeUInt8(0, o + 2); head.writeUInt8(0, o + 3);
+    head.writeUInt16LE(1, o + 4); head.writeUInt16LE(32, o + 6); head.writeUInt32LE(data.length, o + 8); head.writeUInt32LE(off, o + 12);
+    off += data.length;
+  });
+  return Buffer.concat([head, ...pngs.map((p) => p.data)]);
+}
+// Shortcuts of Podiverse whose icon follows the color (only shortcuts that start this program)
+function winShortcuts() {
+  const ad = app.getPath('appData');
+  return [path.join(ad, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Podiverse.lnk'), path.join(app.getPath('desktop'), 'Podiverse.lnk'),
+    path.join(ad, 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar', 'Podiverse.lnk')]
+    .filter((p) => { try { return fs.existsSync(p) && path.resolve(shell.readShortcutLink(p).target).toLowerCase() === process.execPath.toLowerCase(); } catch { return false; } });
+}
+function setAppIcon(dataUrl, accent) {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,') || dataUrl.length > 8e6) return;
+  const img = nativeImage.createFromDataURL(dataUrl);
+  if (img.isEmpty()) return;
+  const k = /^[a-z]{3,10}$/.test(accent || '') ? accent : 'teal', original = k === 'teal';
+  try { fs.mkdirSync(ICON_DIR(), { recursive: true }); } catch { /* the folder exists */ }
+  if (process.platform === 'darwin') {
+    if (app.dock) app.dock.setIcon(img);
+    // the app bundle (…/Podiverse.app) - only in the installed program, not when running from the source folder
+    const bundle = path.resolve(process.execPath, '..', '..', '..');
+    if (!app.isPackaged || !bundle.endsWith('.app')) return;
+    const png = path.join(ICON_DIR(), `podiverse-${k}-mac.png`);
+    try { if (!original) fs.writeFileSync(png, img.toPNG()); } catch { return; }
+    const script = "function run(a) { ObjC.import('AppKit'); var img = a[0] ? $.NSImage.alloc.initWithContentsOfFile(a[0]) : null; " +
+      'return $.NSWorkspace.sharedWorkspace.setIconForFileOptions(img, a[1], 0); }';
+    execFile('osascript', ['-l', 'JavaScript', '-e', script, original ? '' : png, bundle], (err) => { if (err) console.warn('app icon:', err.message); });
+  } else if (process.platform === 'win32') {
+    if (win && !win.isDestroyed()) win.setIcon(img);
+    let ico = process.execPath;
+    if (!original) {
+      ico = path.join(ICON_DIR(), `podiverse-${k}.ico`);
+      try { if (!fs.existsSync(ico)) fs.writeFileSync(ico, icoFrom(img)); } catch { return; }
+    }
+    for (const lnk of winShortcuts()) { try { shell.writeShortcutLink(lnk, 'update', { icon: ico, iconIndex: 0 }); } catch { /* no rights */ } }
+  } else if (win && !win.isDestroyed()) win.setIcon(img);
 }
 
 /* ---------- Synchronisation across devices ---------- */
@@ -743,7 +805,7 @@ async function topCharts(c, genre) {
   return v;
 }
 // Recommendations of podcasts that are not subscribed (view 'Recommendations', setting recExternal), from the charts of the Apple directory
-// of the system country: 'Popular in <category>' for the categories the user listens to most (listening of the last 90 days, without a
+// of the system country (Apple and/or Podcast Index, see charts): 'Popular in <category>' for the categories the user listens to most (listening of the last 90 days, without a
 // history the categories of the subscriptions; at most 2), then 'Popular podcasts' (all categories). Subscribed podcasts, podcasts the user
 // excluded ('do not suggest again') and podcasts already shown in an earlier section are left out. Returns [] when offline.
 // Categories of the feeds are the English names of the Apple categories; CAT_GENRES maps them to the genre ids of the charts.
@@ -761,10 +823,40 @@ async function externalRecommendations() {
   const c = country(), shown = new Set(), out = [];
   const fresh = (list) => visibleResults(list).filter((r) => !r.showId && !shown.has(r.feedUrl)).slice(0, EXT_ROW);
   const add = (sec) => { if (sec.items.length >= 4) { sec.items.forEach((r) => shown.add(r.feedUrl)); out.push(sec); } };
-  for (const cat of top) { try { add({ key: 'extCat', genre: CAT_GENRES[cat], items: fresh(await topCharts(c, CAT_GENRES[cat])) }); } catch { /* offline */ } }
-  try { add({ key: 'extTop', items: fresh(await topCharts(c, 0)) }); } catch { /* offline */ }
+  for (const cat of top) { try { add({ key: 'extCat', genre: CAT_GENRES[cat], items: fresh(await charts(c, CAT_GENRES[cat])) }); } catch { /* offline */ } }
+  try { add({ key: 'extTop', items: fresh(await charts(c, 0)) }); } catch { /* offline */ }
   return out;
 }
+/* ---------- Podcast directories: Apple and Podcast Index ---------- */
+// Which directories are used (setting dirSource; Podcast Index only if the program has its key)
+const PI = PodcastIndex.create({ fetch: (url, opts) => fetchWithTimeout(url, opts, 20000), userAgent: UA });
+const useApple = () => settings.dirSource !== 'pi' || !PI.available();
+const usePI = () => settings.dirSource !== 'apple' && PI.available();
+// Merges the result lists of the directories: alternately one entry of each list (the order of each list is kept), the same podcast only
+// once (same feed address or the same Apple id). Throws only if every source failed.
+async function fromSources(jobs) {
+  const settled = await Promise.allSettled(jobs.map((j) => j()));
+  if (settled.every((x) => x.status === 'rejected')) throw settled[0].reason || new Error('Directory unavailable');
+  const lists = settled.map((x) => (x.status === 'fulfilled' ? x.value : []));
+  const seenUrl = new Set(), seenId = new Set(), out = [];
+  for (let i = 0; lists.some((l) => i < l.length); i++) {
+    for (const l of lists) {
+      const r = l[i]; if (!r || !r.feedUrl) continue;
+      const k = normUrl(r.feedUrl), aid = String(r.itunesId || (r.source === 'pi' ? '' : r.id) || '');
+      if (seenUrl.has(k) || (aid && seenId.has(aid))) continue;
+      seenUrl.add(k); if (aid) seenId.add(aid);
+      out.push(r);
+    }
+  }
+  return out.slice(0, 1000);
+}
+// Charts of a country (genre 0 = all categories): Apple top charts and/or the trending podcasts of Podcast Index
+const charts = (c, genre) => fromSources([useApple() && (() => topCharts(c, genre)), usePI() && (() => PI.trending(c, genre))].filter(Boolean));
+// Search: Apple (fields as chosen) and/or Podcast Index (podcast names and publishers - only if the name field is searched)
+const dirSearch = (term, countryCode, fields) => fromSources([
+  useApple() && (() => directorySearch(term, countryCode, fields)),
+  usePI() && (!fields || fields.name !== false) && (() => PI.search(term)),
+].filter(Boolean));
 // Prepares a result list for the UI: removes the podcasts the user does not want to be suggested any more, adds the rank (position in
 // the list) and showId = id of the subscribed show with the same feed address (null if not subscribed)
 function visibleResults(list) {
@@ -899,7 +991,8 @@ function buildMacMenu(update) {
   const views = ['home', 'discover', 'shows', 'latest', 'queue', 'saved', 'downloads'].filter((v) => (v !== 'discover' || menuState.discoverOn) && (v !== 'home' || menuState.homeOn));
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Podiverse', submenu: [
-      { role: 'about', label: L.about }, { type: 'separator' },
+      // (own window of the UI instead of the standard panel: it shows the icon in the chosen color)
+      { label: L.about, click: cmd('about') }, { type: 'separator' },
       { label: L.settings, accelerator: 'CmdOrCtrl+,', click: cmd('settings') }, { type: 'separator' },
       { role: 'hide', label: L.hide }, { role: 'hideOthers', label: L.hideOthers }, { role: 'unhide', label: L.showAll }, { type: 'separator' },
       { role: 'quit', label: L.quit },
@@ -1185,15 +1278,16 @@ function registerIpc() {
     dataChanged();
   });
 
-  // Podcast search in the Apple directory (see directorySearch). opts = { country ('all' = all countries), fields }
+  // Podcast search in the directories (see dirSearch). opts = { country ('all' = all countries), fields }
   handle('search:query', async (term, opts) => {
     const o = opts || {};
-    return visibleResults(await directorySearch(String(term || '').trim().slice(0, 200), o.country === 'all' ? 'all' : validCountry(o.country), o.fields));
+    const t = String(term || '').trim().slice(0, 200);
+    return t ? visibleResults(await dirSearch(t, o.country === 'all' ? 'all' : validCountry(o.country), o.fields)) : [];
   });
-  // Top charts (see topCharts). opts = { country, genre } (genre 0 = all categories)
+  // Charts (see charts). opts = { country, genre } (genre 0 = all categories)
   handle('search:top', async (opts) => {
     const o = opts || {};
-    return visibleResults(await topCharts(validCountry(o.country), GENRE_IDS.includes(Number(o.genre)) ? Number(o.genre) : 0));
+    return visibleResults(await charts(validCountry(o.country), GENRE_IDS.includes(Number(o.genre)) ? Number(o.genre) : 0));
   });
   // Podcasts the user does not want to be suggested any more: block one, count them, reset the list
   handle('discover:block', (feedUrl, title) => { run('INSERT OR REPLACE INTO discover_blocked(feed_url_norm, title, blocked_at) VALUES(?,?,?)', normUrl(feedUrl), String(title || '').slice(0, 300), Date.now()); });
@@ -1380,15 +1474,8 @@ function registerIpc() {
     const icons = d.icons && typeof d.icons === 'object' ? Object.fromEntries(['back', 'play', 'pause', 'fwd'].filter((k) => /^data:image\/png;base64,/.test(d.icons[k] || '')).map((k) => [k, d.icons[k]])) : null;
     updateControls({ playing, hasEpisode: !!d.hasEpisode, ...(icons && Object.keys(icons).length === 4 ? { icons } : {}) });
   });
-  // App icon in the color chosen in the settings (drawn by the UI, see applyAppIcon in app.js): the Dock icon on macOS, the window /
-  // taskbar icon on Windows and Linux. It applies while the program runs - the icon of the program file itself stays the original one.
-  ipcMain.handle('app:icon', (_e, dataUrl) => {
-    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,') || dataUrl.length > 4e6) return;
-    const img = nativeImage.createFromDataURL(dataUrl);
-    if (img.isEmpty()) return;
-    if (process.platform === 'darwin') { if (app.dock) app.dock.setIcon(img); }
-    else if (win && !win.isDestroyed()) win.setIcon(img);
-  });
+  // App icon in the color chosen in the settings (drawn by the UI in the shape of the system, see applyAppIcon in app.js); see setAppIcon
+  ipcMain.handle('app:icon', (_e, dataUrl, accent) => setAppIcon(dataUrl, accent));
   // Brings the window to the front (click on a notification)
   ipcMain.handle('app:show', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
   ipcMain.handle('title:set', (_e, s) => { if (win && !win.isDestroyed()) win.setTitle(String(s || 'Podiverse').slice(0, 300)); });
