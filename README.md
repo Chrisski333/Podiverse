@@ -50,7 +50,9 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
 - **Add feed**: "Add feed…" in the sidebar (above "Import OPML…") subscribes to a podcast by its feed URL - also when Discover is switched off
 - **Discover**: top charts (per country and category, up to 200) and search in the Apple directory and/or Podcast Index (settings, tab
   "Podcasts", default both: the lists are merged alternately, the same podcast appears once; Podcast Index adds its trending podcasts of
-  the country's language and searches podcast names and publishers). The Podcast Index key is written into the build from the repository
+  the country's language and searches podcast names and publishers). The charts also offer "All countries": Apple has no charts across
+  countries, so the charts of several large countries are merged (with a language filter: the countries of that language), Podcast Index
+  gives its worldwide trends (optionally of one language). The Podcast Index key is written into the build from the repository
   secrets `PODCASTINDEX_KEY` / `PODCASTINDEX_SECRET` (`src/pikey.json`, not in the repository; for development the environment variables of
   the same names). For a search the country can be
   "All countries" (default): Apple has no list across all countries, so the search asks several large storefronts and merges the results.

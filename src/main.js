@@ -850,8 +850,13 @@ async function fromSources(jobs) {
   }
   return out.slice(0, 1000);
 }
-// Charts of a country (genre 0 = all categories): Apple top charts and/or the trending podcasts of Podcast Index
-const charts = (c, genre) => fromSources([useApple() && (() => topCharts(c, genre)), usePI() && (() => PI.trending(c, genre))].filter(Boolean));
+// Charts of a country (genre 0 = all categories): Apple top charts and/or the trending podcasts of Podcast Index.
+// c = 'all': all countries - Apple has no charts across countries, so the charts of several storefronts are merged (ALL_STORES, or with a
+// language 'lang' the storefronts of that language, e.g. Germany, Austria and Switzerland for German); Podcast Index gives its worldwide
+// trending podcasts (optionally of the language).
+const storesOf = (lang) => (lang ? Object.keys(PodcastIndex.LANG_OF).filter((c) => PodcastIndex.LANG_OF[c] === lang) : ALL_STORES);
+const appleCharts = (c, genre, lang) => (c === 'all' ? fromSources(storesOf(lang).map((s) => () => topCharts(s, genre))) : topCharts(c, genre));
+const charts = (c, genre, lang) => fromSources([useApple() && (() => appleCharts(c, genre, lang)), usePI() && (() => PI.trending(c, genre, lang))].filter(Boolean));
 // Search: Apple (fields as chosen) and/or Podcast Index (podcast names and publishers - only if the name field is searched)
 const dirSearch = (term, countryCode, fields) => fromSources([
   useApple() && (() => directorySearch(term, countryCode, fields)),
@@ -1284,10 +1289,11 @@ function registerIpc() {
     const t = String(term || '').trim().slice(0, 200);
     return t ? visibleResults(await dirSearch(t, o.country === 'all' ? 'all' : validCountry(o.country), o.fields)) : [];
   });
-  // Charts (see charts). opts = { country, genre } (genre 0 = all categories)
+  // Charts (see charts). opts = { country ('all' = all countries), genre (0 = all categories), lang (only with all countries, '' = all) }
   handle('search:top', async (opts) => {
     const o = opts || {};
-    return visibleResults(await charts(validCountry(o.country), GENRE_IDS.includes(Number(o.genre)) ? Number(o.genre) : 0));
+    const c = o.country === 'all' ? 'all' : validCountry(o.country), lang = /^[a-z]{2}$/.test(o.lang || '') ? o.lang : '';
+    return visibleResults(await charts(c, GENRE_IDS.includes(Number(o.genre)) ? Number(o.genre) : 0, lang));
   });
   // Podcasts the user does not want to be suggested any more: block one, count them, reset the list
   handle('discover:block', (feedUrl, title) => { run('INSERT OR REPLACE INTO discover_blocked(feed_url_norm, title, blocked_at) VALUES(?,?,?)', normUrl(feedUrl), String(title || '').slice(0, 300), Date.now()); });

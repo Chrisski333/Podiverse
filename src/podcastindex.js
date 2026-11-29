@@ -22,7 +22,8 @@ for (const [id, name] of Object.entries(GENRES)) {
   BY_NAME.set(name.toLowerCase(), Number(id));
   for (const part of name.split(' & ')) BY_NAME.set(part.toLowerCase(), Number(id));
 }
-// Language of the podcasts of a country (for the trending list, which Podcast Index filters by language, not by country)
+// Language of the podcasts of a country (for the trending list, which Podcast Index filters by language, not by country; main.js also
+// uses it to pick the Apple storefronts of a language for the charts of all countries)
 const LANG_OF = { de: 'de', at: 'de', ch: 'de', us: 'en', gb: 'en', ie: 'en', ca: 'en', au: 'en', nz: 'en', in: 'en', za: 'en', sg: 'en', ph: 'en',
   fr: 'fr', be: 'fr', lu: 'fr', it: 'it', es: 'es', mx: 'es', ar: 'es', cl: 'es', co: 'es', pt: 'pt', br: 'pt', nl: 'nl', dk: 'da', se: 'sv', no: 'no',
   fi: 'fi', pl: 'pl', cz: 'cs', hu: 'hu', gr: 'el', tr: 'tr', ro: 'ro', jp: 'ja', kr: 'ko', il: 'he', ae: 'ar', id: 'id' };
@@ -66,10 +67,12 @@ function create(ctx) {
       const j = await get('/search/byterm', { q: term, max: 200 });
       return (j.feeds || []).filter(usable).map(map);
     },
-    // Trending podcasts of the language of a country, optionally of one Apple category (genre id)
-    async trending(country, genre) {
-      const l = LANG_OF[country] || 'en';
-      const params = { max: 200, lang: `${l},${l}-${country}` };
+    // Trending podcasts of the language of a country, optionally of one Apple category (genre id). country 'all' = worldwide, then
+    // optionally only the language 'lang' (with its regional variants, e.g. de, de-de, de-at, de-ch - feeds give both forms)
+    async trending(country, genre, lang) {
+      const params = { max: 200 };
+      if (country !== 'all') { const l = LANG_OF[country] || 'en'; params.lang = `${l},${l}-${country}`; }
+      else if (lang) params.lang = [lang, ...Object.keys(LANG_OF).filter((c) => LANG_OF[c] === lang).map((c) => `${lang}-${c}`)].join(',');
       if (genre && GENRES[genre]) params.cat = GENRES[genre].split(' & ').join(',');
       const j = await get('/podcasts/trending', params);
       return (j.feeds || []).filter(usable).map(map);
@@ -77,4 +80,4 @@ function create(ctx) {
   };
 }
 
-module.exports = { create };
+module.exports = { create, LANG_OF };

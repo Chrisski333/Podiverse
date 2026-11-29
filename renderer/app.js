@@ -651,7 +651,7 @@ const dlFilterActive = () => { const f = state.dlFilter; return !!(f.shows.lengt
 // Discover: settings of the view, remembered in the browser storage. country = country of the charts ('' means the system country),
 // searchCountry = country of a search ('all' = all countries), genre = chart category (0 = all), cats = category filter of the search results,
 // hideSub = hide subscribed podcasts, sort = sort order
-state.disc = { country: '', searchCountry: 'all', genre: 0, cats: [], hideSub: false, sort: 'rank' };
+state.disc = { country: '', searchCountry: 'all', genre: 0, lang: '', cats: [], hideSub: false, sort: 'rank' };
 try { const d = JSON.parse(localStorage.getItem('discover') || 'null'); if (d) state.disc = { ...state.disc, ...d }; } catch {}
 if (!Array.isArray(state.disc.cats)) state.disc.cats = [];
 const saveDisc = () => { try { localStorage.setItem('discover', JSON.stringify(state.disc)); } catch {} };
@@ -661,6 +661,8 @@ const DISC_GENRES = [1301, 1321, 1303, 1304, 1483, 1511, 1487, 1512, 1305, 1502,
 const genreOpts = (ids) => ids.map((g) => [g, t('genre.' + g)]).sort((x, y) => x[1].localeCompare(y[1], LOC));
 // Countries offered for charts and search (stores of the Apple directory); the system country is added if it is not in the list
 const DISC_COUNTRIES = ['de', 'at', 'ch', 'us', 'gb', 'ie', 'ca', 'au', 'nz', 'fr', 'be', 'lu', 'it', 'es', 'pt', 'nl', 'dk', 'se', 'no', 'fi', 'pl', 'cz', 'hu', 'gr', 'tr', 'ro', 'jp', 'kr', 'br', 'mx', 'ar', 'cl', 'co', 'in', 'za', 'il', 'sg', 'ae', 'ph', 'id'];
+// Languages of the filter of the charts of all countries (the languages of the countries above)
+const DISC_LANGS = ['de', 'en', 'fr', 'it', 'es', 'pt', 'nl', 'da', 'sv', 'no', 'fi', 'pl', 'cs', 'hu', 'el', 'tr', 'ro', 'ja', 'ko', 'he', 'ar', 'id'];
 // Name of a country in the UI language (e.g. 'de' -> 'Germany')
 function regionName(c) { try { return new Intl.DisplayNames([LOC], { type: 'region' }).of(c.toUpperCase()) || c; } catch { return c; } }
 // Sort orders of the Discover results ('released' = date of the newest episode, 'rank' = position in the chart / search result)
@@ -1070,9 +1072,14 @@ const VIEWS = {
     // The bar: country, category, hide subscribed (left) and the sort order (right)
     function bar() {
       barHost.replaceChildren();
-      const countries = [...new Set([...DISC_COUNTRIES, countryNow()])].map((c) => [c, regionName(c)]).sort((x, y) => x[1].localeCompare(y[1], LOC));
+      const countries = [...new Set([...DISC_COUNTRIES, ...(countryNow() === 'all' ? [] : [countryNow()])])].map((c) => [c, regionName(c)]).sort((x, y) => x[1].localeCompare(y[1], LOC));
       if (q) barHost.append(pillSelect(t('disc.country'), [['all', t('disc.allCountries')], ...countries], searchCountry(), (v) => { D.searchCountry = v; saveDisc(); load(); }));
-      else barHost.append(pillSelect(t('disc.country'), countries, countryNow(), (v) => { D.country = v; saveDisc(); load(); }));
+      else {
+        // charts: also 'All countries' (merged charts of several countries / worldwide trends of Podcast Index), then with a language filter
+        barHost.append(pillSelect(t('disc.country'), [['all', t('disc.allCountries')], ...countries], countryNow(), (v) => { D.country = v; saveDisc(); bar(); load(); }));
+        if (countryNow() === 'all') barHost.append(pillSelect(t('flt.lang'), [['', t('disc.allLangs')], ...DISC_LANGS.map((c) => [c, langName(c)]).sort((x, y) => x[1].localeCompare(y[1], LOC))],
+          D.lang || '', (v) => { D.lang = v; saveDisc(); load(); }));
+      }
       if (!q) barHost.append(pillSelect(t('flt.cat'), [[0, t('disc.allCats')], ...genreOpts(DISC_GENRES)], D.genre, (v) => { D.genre = +v; saveDisc(); load(); }));
       else {
         const ids = DISC_GENRES.filter((g) => results.some((r) => r.genreIds.includes(g)));
@@ -1086,7 +1093,7 @@ const VIEWS = {
     async function load() {
       if (vl) { vl.destroy(); state.lists = state.lists.filter((x) => x !== vl); vl = null; }
       gridHost.replaceChildren(h('div', { class: 'empty' }, t('disc.loading')));
-      try { results = await (q ? api.search.query(q, { country: searchCountry(), fields }) : api.search.top({ country: countryNow(), genre: D.genre })); }
+      try { results = await (q ? api.search.query(q, { country: searchCountry(), fields }) : api.search.top({ country: countryNow(), genre: D.genre, lang: countryNow() === 'all' ? D.lang || '' : '' })); }
       catch (e) {
         gridHost.replaceChildren(h('div', { class: 'empty' }, h('h3', null, t('disc.noConn')), errText(e), h('div', { style: 'margin-top:12px;font-size:13px' }, t('disc.hint')),
           h('div', { style: 'margin-top:14px' }, h('button', { class: 'btn sec', onclick: load }, t('disc.retry')))));
