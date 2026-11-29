@@ -71,18 +71,18 @@ jobs:
       # The Arch package (pacman) is built with bsdtar, the .rpm with rpmbuild - the Ubuntu machines have neither
       - if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libarchive-tools rpm
-      # Key of the Podcast Index directory (repository secrets PODCASTINDEX_KEY / PODCASTINDEX_SECRET - or repository variables of the same
+      # Key of the Podcast Index directory (repository secrets PODCASTINDEX_API_KEY / PODCASTINDEX_API_SECRET - or repository variables of the same
       # names) -> src/pikey.json, read by src/podcastindex.js; without them the program is built without Podcast Index (only Apple)
       - shell: bash
         env:
-          PI_KEY: ${{ secrets.PODCASTINDEX_KEY || vars.PODCASTINDEX_KEY }}
-          PI_SECRET: ${{ secrets.PODCASTINDEX_SECRET || vars.PODCASTINDEX_SECRET }}
+          PI_KEY: ${{ secrets.PODCASTINDEX_API_KEY || vars.PODCASTINDEX_API_KEY }}
+          PI_SECRET: ${{ secrets.PODCASTINDEX_API_SECRET || vars.PODCASTINDEX_API_SECRET }}
         run: |
           if [ -n "$PI_KEY" ] && [ -n "$PI_SECRET" ]; then
             node -e "require('fs').writeFileSync('src/pikey.json', JSON.stringify({ key: process.env.PI_KEY, secret: process.env.PI_SECRET }))"
             echo "Podcast Index key written"
           else
-            echo "::warning::No Podcast Index key (secrets PODCASTINDEX_KEY / PODCASTINDEX_SECRET) - built without Podcast Index"
+            echo "::warning::No Podcast Index key (secrets PODCASTINDEX_API_KEY / PODCASTINDEX_API_SECRET) - built without Podcast Index"
           fi
       # --publish never: electron-builder only builds; the next step uploads. Without a certificate the macOS build stays unsigned.
       - run: npx electron-builder ${{ matrix.args }} --publish never

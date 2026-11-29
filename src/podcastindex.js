@@ -2,7 +2,7 @@
 // Podcast Index (podcastindex.org): open, independent podcast directory - the second source of 'Discover' and of the recommendations next to
 // the Apple directory (setting dirSource in main.js). Every request is signed with the API key of Podiverse: the headers X-Auth-Key,
 // X-Auth-Date (Unix time) and Authorization = SHA-1 of key + secret + time. The key comes from src/pikey.json, which the build writes from
-// the repository secrets PODCASTINDEX_KEY / PODCASTINDEX_SECRET (the file is not in the repository), or from the environment variables of
+// the repository secrets PODCASTINDEX_API_KEY / PODCASTINDEX_API_SECRET (the file is not in the repository), or from the environment variables of
 // the same names (development). Without a key the source is not available.
 // Used endpoints: /search/byterm (podcast name and publisher), /podcasts/trending (podcasts with the most new listening, filtered by
 // language and category). The results get the internal format of the Apple results (see mapITunes in main.js); the categories of Podcast
@@ -30,7 +30,8 @@ const LANG_OF = { de: 'de', at: 'de', ch: 'de', us: 'en', gb: 'en', ie: 'en', ca
 
 function readKey() {
   try { const j = JSON.parse(fs.readFileSync(path.join(__dirname, 'pikey.json'), 'utf8')); if (j.key && j.secret) return j; } catch { /* no file */ }
-  if (process.env.PODCASTINDEX_KEY && process.env.PODCASTINDEX_SECRET) return { key: process.env.PODCASTINDEX_KEY, secret: process.env.PODCASTINDEX_SECRET };
+  const env = process.env, key = env.PODCASTINDEX_API_KEY || env.PODCASTINDEX_KEY, secret = env.PODCASTINDEX_API_SECRET || env.PODCASTINDEX_SECRET;
+  if (key && secret) return { key, secret };
   return null;
 }
 

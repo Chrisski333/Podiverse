@@ -34,7 +34,7 @@ npm run icon         # regenerate build/icon.png
 
 All three platforms can also be built on GitHub: the workflow `.github/workflows/build.yml` (Actions tab -> "Build" -> "Run workflow",
 or push a tag such as `v1.5.1`, or push to a `main-*` branch with `[build]` in the commit message) builds macOS (Apple silicon + Intel),
-Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v1.9.1`; building a version again
+Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v1.9.2`; building a version again
 replaces its files). Releases do not use the storage for Actions artifacts. The newest release is kept; older ones are deleted 7 days
 after a newer one appeared, at most 10 are kept (also daily, once the workflow is on the default branch).
 
@@ -53,7 +53,7 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   the country's language and searches podcast names and publishers). The charts also offer "All countries": Apple has no charts across
   countries, so the charts of several large countries are merged (with a language filter: the countries of that language), Podcast Index
   gives its worldwide trends (optionally of one language). The Podcast Index key is written into the build from the repository
-  secrets `PODCASTINDEX_KEY` / `PODCASTINDEX_SECRET` (`src/pikey.json`, not in the repository; for development the environment variables of
+  secrets `PODCASTINDEX_API_KEY` / `PODCASTINDEX_API_SECRET` (`src/pikey.json`, not in the repository; for development the environment variables of
   the same names). For a search the country can be
   "All countries" (default): Apple has no list across all countries, so the search asks several large storefronts and merges the results.
   Results can be filtered (category, hide subscribed) and sorted; subscribed podcasts are marked with a check mark. Right click on a podcast: subscribe / unsubscribe,
