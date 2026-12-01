@@ -290,7 +290,7 @@ input[type=range]:hover::-webkit-slider-thumb { opacity: 1; }
 /* Settings window and gear button: rows (.set-row), select boxes (.sel), toggle (.seg), checkboxes (.set-check) */
 #btn-settings { margin-left: auto; color: var(--fg2); pointer-events: auto; flex: none; }
 #btn-settings:hover { color: var(--fg); }
-.sheet.set { width: min(760px, 92vw); padding: 24px 26px 22px; }
+.sheet.set { width: min(790px, 92vw); padding: 24px 26px 22px; }
 .sheet.set h2 { margin: 0 0 18px; font-size: 21px; }
 /* Tabs of the settings window: the open tab has an accent-colored underline; the panels have a minimum height so that the window does not jump */
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: -6px 0 6px; flex-wrap: wrap; }
@@ -501,3 +501,6 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 .about-desc { margin: 14px 0 10px; font-size: 13px; }
 .about-copy { color: var(--fg2); font-size: 12px; }
 .set-ver .link-btn { color: inherit; font-size: inherit; }
+
+/* gpodder synchronisation: input fields of the account (as wide as the select boxes) */
+.gp-fields .inp { max-width: 360px; }

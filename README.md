@@ -34,7 +34,7 @@ npm run icon         # regenerate build/icon.png
 
 All three platforms can also be built on GitHub: the workflow `.github/workflows/build.yml` (Actions tab -> "Build" -> "Run workflow",
 or push a tag such as `v1.5.1`, or push to a `main-*` branch with `[build]` in the commit message) builds macOS (Apple silicon + Intel),
-Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v1.9.2`; building a version again
+Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v1.9.3`; building a version again
 replaces its files). Releases do not use the storage for Actions artifacts. The newest release is kept; older ones are deleted 7 days
 after a newer one appeared, at most 10 are kept (also daily, once the workflow is on the default branch).
 
@@ -129,6 +129,11 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   wins (time stamps set by database triggers). Podcasts subscribed elsewhere are loaded, episodes not known yet are fetched by updating
   their podcast. The own file is written 10 s after a change (while playing at most every 2 minutes) and when quitting; the other files
   are read when the folder reports a change and every minute. iCloud files that are only in the cloud are requested (macOS).
+- **Sync with podcast apps (gpodder protocol)** (settings, tab "Sync"): subscriptions and playback positions with apps on other
+  devices such as AntennaPod (Android) - through a Nextcloud with the app "GPodder Sync" or gpodder.net / a compatible server (e.g.
+  oPodSync). Runs in the update process (`src/gpodder.js`): every 15 minutes, 2 minutes after a change, after a full update and on request.
+  The first synchronisation joins both subscription lists; afterwards subscribing/unsubscribing and positions (newest wins; an episode
+  played to the end counts as played) go both ways. The password is stored encrypted with the key store of the system (safeStorage).
 - **Statistics**: listening time, episodes/podcasts heard, top 5 podcasts and categories for several periods (can be switched off)
 - **OPML import/export**: both open a selection dialog with the option "All" (checked at the start) and lists of languages and categories.
   The import first analyses the file (every feed is downloaded once to learn its language and categories) and never adds a podcast that is
@@ -177,6 +182,7 @@ src/main.js        main process: window, IPC, downloads, statistics, OPML, proto
 src/updater.js     update process: updates/subscribes podcasts (separate process)
 src/podcastindex.js client of the Podcast Index directory (signed requests, search, trending)
 src/extras.js      chapters and transcripts: loading (with cache), reading (JSON, ID3, WebVTT, SRT, HTML)
+src/gpodder.js     synchronisation with podcast apps via the gpodder protocol (Nextcloud GPodder Sync, gpodder.net)
 src/sync.js        synchronisation across devices through a shared folder (runs in the update process)
 src/feeds.js       loading and storing feeds (network, encoding, database, duplicates, moved/unreachable feeds)
 src/feedparse.js   reading and repairing feeds and OPML files

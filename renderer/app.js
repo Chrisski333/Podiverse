@@ -1652,7 +1652,9 @@ const PULL_AT = 110, PULL_MAX = 150;
 const ptr = h('div', { id: 'ptr', html: icon('refresh', 20) });
 document.body.append(ptr);
 let pull = 0, pullTimer = null, ptrBusy = false, awayAt = 0;
-main.addEventListener('scroll', () => { if (main.scrollTop > 0) awayAt = performance.now(); }, { passive: true });
+// (also arriving at the top counts as scrolling - the momentum of the movement may still be coming)
+let lastTop = 0;
+main.addEventListener('scroll', () => { if (main.scrollTop > 0 || lastTop > 0) awayAt = performance.now(); lastTop = main.scrollTop; }, { passive: true });
 function paintPull() {
   const r = main.getBoundingClientRect();
   ptr.style.left = r.left + main.clientWidth / 2 - 18 + 'px';
@@ -1676,6 +1678,7 @@ async function endPull() {
 }
 const pullable = () => main.scrollTop <= 0 && !ptrBusy && performance.now() - awayAt > 400 && !document.querySelector('#overlay > *');
 main.addEventListener('wheel', (e) => {
+  if (main.scrollTop > 0) awayAt = performance.now();
   if (e.deltaY > 0 && pull) { clearTimeout(pullTimer); resetPull(); return; }
   if (e.deltaY >= 0 || !pullable()) return;
   pull = Math.min(PULL_MAX, pull - e.deltaY * (e.deltaMode === 1 ? 16 : 1) * 0.5);
@@ -2262,7 +2265,7 @@ async function saveSetting(patch) { SET = { ...SET, ...(await api.settings.set(p
 //              and there are any)
 //   Downloads: download folder and parallelism, delete downloads after playing
 //   Notifications: new episodes, finished downloads, next episode starts (plus a hint on the per-podcast switch in the info window)
-//   Sync:      synchronisation across devices (see syncSection)
+//   Sync:      synchronisation across devices (see syncSection) and with podcast apps such as AntennaPod (see gpodderSection)
 //   Other:     skip distances, statistics
 // Open tab of the settings window ('ui' = interface, 'pod' = podcasts, 'dl' = downloads, 'notify' = notifications, 'sync' = synchronisation, 'misc' = other)
 let settingsTab = 'ui';
@@ -2343,8 +2346,8 @@ async function openSettings() {
       row(t('set.skipFwd'), sel(SET.skipFwd, SKIP_OPTS.map((n) => [n, t('set.sec', { n })]), async (v) => { await saveSetting({ skipFwd: +v }); updateSkipUI(); })),
       h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.stats !== false ? { checked: '' } : {}), onchange: async (ev) => { await saveSetting({ stats: ev.target.checked }); applyStatsUI(); } }), t('set.stats')),
       updateSection()),
-    // Tab 'Sync': synchronisation across devices
-    panel('sync', await syncSection()),
+    // Tab 'Sync': synchronisation across devices (folder) and with podcast apps (gpodder)
+    panel('sync', await syncSection(), await gpodderSection()),
     h('div', { class: 'set-ver' }, h('button', { class: 'link-btn', title: t('menu.about'), onclick: openAbout }, 'Podiverse ' + (SET.version || ''))));
   overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
 }
@@ -2424,6 +2427,54 @@ async function syncSection() {
   return h('div', null, box, setOpt);
 }
 api.on('sync:status', (st) => { syncStatus = st; if (syncPaint) syncPaint(); });
+// Section 'Podcast apps (gpodder)' of the tab 'Sync': service (off / Nextcloud with 'GPodder Sync' / gpodder.net or a compatible server),
+// server address (gpodder.net is the default of its kind), user name and password (a stored password is not shown; an empty field keeps
+// it), 'Save and synchronise', the state of the last round and 'Synchronise now'. Errors: wrong login, server/app not found, others.
+let gpStatus = { on: false }, gpPaint = null;
+async function gpodderSection() {
+  const [st, cur] = await Promise.all([api.gpodder.status(), api.settings.get()]);
+  gpStatus = st || gpStatus; SET = { ...SET, ...cur };
+  const svc = h('select', { class: 'sel' }, [['', t('gp.off')], ['nextcloud', t('gp.nextcloud')], ['gpodder', t('gp.gpodder')]].map(([v, l]) => h('option', { value: v, ...(v === (SET.gpService || '') ? { selected: '' } : {}) }, l)));
+  const server = h('input', { class: 'inp', type: 'url', spellcheck: 'false', value: SET.gpServer || '' });
+  const user = h('input', { class: 'inp', type: 'text', spellcheck: 'false', autocomplete: 'off', value: SET.gpUser || '' });
+  const pass = h('input', { class: 'inp', type: 'password', autocomplete: 'new-password', placeholder: SET.gpHasPass ? t('gp.passKept') : '' });
+  const state = h('div', { class: 'sync-state' });
+  const fields = h('div', { class: 'gp-fields' });
+  const paintFields = () => {
+    const v = svc.value;
+    server.placeholder = v === 'nextcloud' ? 'https://cloud.example.org' : 'https://gpodder.net';
+    fields.classList.toggle('hidden', !v);
+  };
+  const paint = () => {
+    const S = gpStatus || {};
+    const err = S.error ? t(S.error === 'AUTH' ? 'gp.errAuth' : S.error === 'NOTFOUND' ? (SET.gpService === 'nextcloud' ? 'gp.errApp' : 'gp.errServer') : 'gp.err', { e: S.error }) : null;
+    state.classList.toggle('err', !!err);
+    state.textContent = !SET.gpService ? '' : S.busy ? t('ch.loading') : err || (S.at ? t('set.syncLast', { t: relTime(S.at) }) : t('set.syncNever'));
+  };
+  gpPaint = () => { if (state.isConnected) paint(); else gpPaint = null; };
+  svc.onchange = paintFields;
+  const save = h('button', { class: 'btn sm', onclick: async (ev) => {
+    const b = ev.currentTarget; b.disabled = true; state.classList.remove('err'); state.textContent = t('ch.loading');
+    const r = await api.gpodder.set({ service: svc.value, server: server.value, user: user.value, pass: pass.value || undefined });
+    SET = { ...SET, ...r.settings }; gpStatus = r.status || gpStatus; pass.value = ''; pass.placeholder = SET.gpHasPass ? t('gp.passKept') : '';
+    b.disabled = false; paint();
+    if (SET.gpService && !gpStatus.error) toast(t('set.syncDone'));
+  } }, t('gp.save'));
+  const now = h('button', { class: 'btn sec sm', onclick: async (ev) => { ev.currentTarget.disabled = true; gpStatus = (await api.gpodder.now()) || gpStatus; ev.target.disabled = false; paint(); } }, t('set.syncNow'));
+  fields.append(
+    h('div', { class: 'set-row' }, h('label', { class: 'set-l' }, t('gp.server')), server),
+    h('div', { class: 'set-row' }, h('label', { class: 'set-l' }, t('gp.user')), user),
+    h('div', { class: 'set-row' }, h('label', { class: 'set-l' }, t('gp.pass')), pass));
+  paintFields(); paint();
+  return h('div', null,
+    h('div', { class: 'set-h' }, t('gp.title')),
+    h('div', { class: 'set-desc' }, t('gp.intro')),
+    h('div', { class: 'set-row' }, h('label', { class: 'set-l' }, t('gp.service')), svc),
+    fields,
+    h('div', { class: 'btns' }, save, SET.gpService ? now : null),
+    state);
+}
+api.on('gp:status', (st) => { gpStatus = st; if (gpPaint) gpPaint(); });
 // Settings of another device were taken over (synchronisation of settings): apply them like a change made here
 api.on('settings:changed', (s) => {
   const langBefore = SET.lang;

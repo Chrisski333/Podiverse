@@ -148,6 +148,13 @@ CREATE TABLE IF NOT EXISTS ext_cache(
   fetched_at INTEGER NOT NULL
 );
 
+-- Actions of the gpodder synchronisation (see gpodder.js) for episodes that are not known here yet: tried again with the next rounds
+CREATE TABLE IF NOT EXISTS gp_pending(
+  id INTEGER PRIMARY KEY,
+  data TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+
 -- Values of the synchronisation across devices (see sync.js): 'queue_ts' = time of the last change of the queue,
 -- 'dirty' = time of the last change of any synchronised value (the sync writes its file after such a change)
 CREATE TABLE IF NOT EXISTS sync_meta(

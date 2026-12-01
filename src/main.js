@@ -9,7 +9,7 @@
 'use strict';
 // Electron modules: app (lifecycle), BrowserWindow (windows), ipcMain (requests from the UI), protocol (custom URL schemes),
 // net (networking with the Chromium stack), shell (system functions), dialog (file dialogs), nativeImage (image processing), Menu, nativeTheme (light/dark)
-const { app, BrowserWindow, ipcMain, protocol, net, shell, dialog, nativeImage, Menu, nativeTheme, powerSaveBlocker, utilityProcess } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, net, shell, dialog, nativeImage, Menu, nativeTheme, powerSaveBlocker, utilityProcess, safeStorage } = require('electron');
 // Node standard modules: paths, file system, hashes, streams and worker threads
 const path = require('path');
 const fs = require('fs');
@@ -75,8 +75,10 @@ const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
 // syncSettings = also synchronise the settings of SYNCED_SETTINGS, setTs = time stamps of their last change { key: ms },
 // updateCheck = look for a new version of Podiverse (see the section 'Update notice'), updateLast = time of the last automatic check,
 // homeOn = the view 'Recommendations' is available, recExternal = it also recommends podcasts that are not subscribed (podcast directories),
-// dirSource = podcast directories of 'Discover' and the recommendations: 'both', 'apple' or 'pi' (Podcast Index)
-const DEFAULTS = { syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, homeOn: true, recExternal: true, dirSource: 'both', notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
+// dirSource = podcast directories of 'Discover' and the recommendations: 'both', 'apple' or 'pi' (Podcast Index),
+// gpService / gpServer / gpUser / gpPass = gpodder synchronisation ('' = off, 'nextcloud' or 'gpodder'; see gpodder.js) - the password is stored
+// encrypted with the key store of the system (safeStorage), see gpPassword
+const DEFAULTS = { gpService: '', gpServer: '', gpUser: '', gpPass: '', syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, homeOn: true, recExternal: true, dirSource: 'both', notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
 // Settings that are synchronised across devices if syncSettings is on. Not synchronised are the ones that belong to a device: folders
 // (downloads, synchronisation), parallel downloads (depends on the connection), the device id and the times of the last updates.
 const SYNCED_SETTINGS = ['lang', 'theme', 'accent', 'accentChosen', 'skipBack', 'skipFwd', 'interval', 'onStart', 'autoDeleteDl', 'discoverOn',
@@ -128,6 +130,10 @@ function setSettings(p, save = true, opts = {}) {
   if (typeof p.homeOn === 'boolean') settings.homeOn = p.homeOn;
   if (typeof p.recExternal === 'boolean') settings.recExternal = p.recExternal;
   if (['both', 'apple', 'pi'].includes(p.dirSource)) settings.dirSource = p.dirSource;
+  if (['', 'nextcloud', 'gpodder'].includes(p.gpService)) settings.gpService = p.gpService;
+  if (typeof p.gpServer === 'string' && p.gpServer.length < 500 && (p.gpServer === '' || /^https?:\/\//i.test(p.gpServer))) settings.gpServer = p.gpServer.trim();
+  if (typeof p.gpUser === 'string' && p.gpUser.length < 200) settings.gpUser = p.gpUser.trim();
+  if (typeof p.gpPass === 'string' && p.gpPass.length < 4000) settings.gpPass = p.gpPass;
   if (Number.isFinite(p.updateLast)) settings.updateLast = p.updateLast;
   const changed = SYNCED_SETTINGS.filter((k) => settings[k] !== before[k]);
   for (const k of changed) settings.setTs[k] = opts.ts && Number.isFinite(opts.ts[k]) ? opts.ts[k] : Date.now();
@@ -149,6 +155,7 @@ function applyTheme() {
 // Settings that are passed on to the UI (including the system languages for automatic language detection, and the program version)
 const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'teal', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn, latestRange: settings.latestRange, confirmUnsub: settings.confirmUnsub,
   notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext, syncDir: settings.syncDir, syncSettings: settings.syncSettings, updateCheck: settings.updateCheck, homeOn: settings.homeOn, recExternal: settings.recExternal, dirSource: settings.dirSource, piAvailable: PI.available(),
+  gpService: settings.gpService, gpServer: settings.gpServer, gpUser: settings.gpUser, gpHasPass: !!settings.gpPass,
   systemLangs: [...app.getPreferredSystemLanguages(), app.getLocale()], version: app.getVersion() });
 // Start time of the program (for the delayed catch-up update)
 const STARTED = Date.now();
@@ -294,15 +301,17 @@ function startUpdater() {
     else if (m.event === 'syncStatus') { syncStatus = m.status; send('sync:status', syncStatus); }
     else if (m.event === 'syncApplied') syncApplied(m);
     else if (m.event === 'syncSettings') syncTakeSettings(m);
+    else if (m.event === 'gpStatus') { gpStatus = m.status; send('gp:status', gpStatus); }
   });
   updater.on('exit', () => {
     for (const j of upJobs.values()) j.reject(new Error('The update process stopped'));
     upJobs.clear(); updater = null;
     // the synchronisation runs in the update process: start it again if it stopped unexpectedly
-    if (settings.syncDir && !quitting) setTimeout(() => { if (!updater && !quitting) startUpdater(); }, 5000);
+    if ((settings.syncDir || gpCfg()) && !quitting) setTimeout(() => { if (!updater && !quitting) startUpdater(); }, 5000);
   });
   updater.postMessage({ type: 'init', db: path.join(app.getPath('userData'), 'podiverse.db'), userAgent: UA });
   if (settings.syncDir) updater.postMessage({ type: 'syncConfig', ...syncCfg() });
+  if (gpCfg()) updater.postMessage({ type: 'gpConfig', cfg: gpCfg() });
 }
 // Sends a job to the update process and resolves with its result (rejects with its error)
 function updaterCall(type, args) {
@@ -415,6 +424,42 @@ function setAppIcon(dataUrl, accent) {
     }
     for (const lnk of winShortcuts()) { try { shell.writeShortcutLink(lnk, 'update', { icon: ico, iconIndex: 0 }); } catch { /* no rights */ } }
   } else if (win && !win.isDestroyed()) win.setIcon(img);
+}
+
+/* ---------- gpodder synchronisation (podcast apps on other devices, e.g. AntennaPod) ---------- */
+// Runs in the update process (see gpodder.js); here: the account (password encrypted with safeStorage - prefix 'enc:'; where the system
+// offers no key store, e.g. Linux without a keyring, it is only base64 encoded - prefix 'b64:'), the configuration and its state.
+let gpStatus = { on: false };
+const gpPassword = () => {
+  const v = settings.gpPass || '';
+  try {
+    if (v.startsWith('enc:')) return safeStorage.decryptString(Buffer.from(v.slice(4), 'base64'));
+    if (v.startsWith('b64:')) return Buffer.from(v.slice(4), 'base64').toString('utf8');
+  } catch { /* key store not available any more */ }
+  return '';
+};
+const gpSeal = (pass) => (safeStorage.isEncryptionAvailable() ? 'enc:' + safeStorage.encryptString(pass).toString('base64') : 'b64:' + Buffer.from(pass, 'utf8').toString('base64'));
+// Configuration for the update process (null = off). The device id identifies Podiverse on the server (gpodder.net lists it as a device).
+function gpCfg() {
+  if (!settings.gpService || !settings.gpUser || !settings.gpPass) return null;
+  if (settings.gpService === 'nextcloud' && !settings.gpServer) return null;
+  return { service: settings.gpService, server: settings.gpServer, user: settings.gpUser, pass: gpPassword(), deviceId: 'podiverse-' + settings.deviceId.slice(0, 8),
+    deviceName: 'Podiverse (' + os.hostname().replace(/\.local$/i, '') + ')' };
+}
+// New account data from the settings (p = { service, server, user, pass }; pass undefined = keep the stored password). Another server or
+// user starts the synchronisation anew (first synchronisation: the lists are joined). Returns the state after a first round.
+async function gpSet(p) {
+  const before = [settings.gpService, settings.gpServer, settings.gpUser].join('|');
+  const patch = { gpService: p.service || '', gpServer: String(p.server || '').trim().replace(/\/+$/, ''), gpUser: String(p.user || '') };
+  if (typeof p.pass === 'string' && p.pass) patch.gpPass = gpSeal(p.pass);
+  if (!patch.gpService) Object.assign(patch, { gpPass: '' });
+  setSettings(patch);
+  const reset = before !== [settings.gpService, settings.gpServer, settings.gpUser].join('|') || (typeof p.pass === 'string' && !!p.pass);
+  const cfg = gpCfg();
+  try {
+    await updaterCall('gpConfig', { cfg, reset });
+    return cfg ? await updaterCall('gpNow', {}) : { on: false };
+  } catch (e) { return { on: !!cfg, error: String(e.message || e) }; }
 }
 
 /* ---------- Synchronisation across devices ---------- */
@@ -1511,6 +1556,10 @@ function registerIpc() {
   ipcMain.handle('sync:off', () => { setSettings({ syncDir: '' }); syncConfigure(); return publicSettings(); });
   ipcMain.handle('sync:now', async () => { if (!settings.syncDir) return syncStatus; try { return await updaterCall('syncNow', {}); } catch { return syncStatus; } });
   ipcMain.handle('sync:status', () => syncStatus);
+  // gpodder synchronisation: account (save + first round), synchronise now, state
+  ipcMain.handle('gp:set', async (_e, p) => ({ status: await gpSet(p || {}), settings: publicSettings() }));
+  ipcMain.handle('gp:now', async () => { if (!gpCfg()) return gpStatus; try { return await updaterCall('gpNow', {}); } catch { return gpStatus; } });
+  ipcMain.handle('gp:status', () => gpStatus);
   // Open links in the default browser - http(s) only, no other schemes
   handle('open:external', (url) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); });
 }
@@ -1605,7 +1654,7 @@ app.whenReady().then(async () => {
   // Update notice: first check 15 seconds after the start, then every hour whether a day has passed
   setTimeout(updateTick, 15000); setInterval(updateTick, 3600e3);
   // The synchronisation starts together with it (it runs in the update process)
-  setTimeout(() => { if (settings.syncDir) syncConfigure(); }, 2000);
+  setTimeout(() => { if (settings.syncDir) syncConfigure(); if (gpCfg()) updaterCall('gpConfig', { cfg: gpCfg() }).catch(() => {}); }, 2000);
   setInterval(autoRefreshTick, 60e3);
 });
 
