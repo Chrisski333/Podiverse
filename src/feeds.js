@@ -149,7 +149,8 @@ function create(ctx) {
     const key = String(u);
     let n = normCache.get(key);
     if (n === undefined) {
-      try { const x = new URL(key.trim()); n = (x.hostname.replace(/^www\./i, '') + x.pathname.replace(/\/+$/, '') + x.search).toLowerCase(); }
+      // (host with the port if it is not the default one - x.host leaves default ports out)
+      try { const x = new URL(key.trim()); n = (x.host.replace(/^www\./i, '') + x.pathname.replace(/\/+$/, '') + x.search).toLowerCase(); }
       catch { n = key.trim().toLowerCase(); }
       if (normCache.size > 50000) normCache.clear();
       normCache.set(key, n);

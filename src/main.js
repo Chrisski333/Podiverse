@@ -586,14 +586,19 @@ const refreshShow = (id, force) => updaterCall('refresh', { show: id, force: !!f
 
 // Fetch at most 6 feeds at the same time (OPML analysis and import in the main process; the update process has its own limit)
 const feedLimit = limiter(6);
-// Prevents two full updates from running at the same time
-let refreshing = false;
+// Prevents two full updates from running at the same time: a second call waits for the running one (refreshRun) - so that e.g. pull to
+// refresh during the update at startup keeps its arrow turning until that update is finished
+let refreshing = false, refreshRun = null;
 // Updates all subscribed shows (the ones not updated for the longest time first) and reports progress to the UI.
 // The time is remembered so that the interval in autoRefreshTick counts correctly. Individual broken feeds do not abort anything.
 // Permanently unreachable shows (see isDead) are skipped at startup (startup = true) and otherwise tried at most once a day
 // (a margin of one hour keeps a daily update interval from skipping them every second day).
-async function refreshAll(force = false, { startup = false } = {}) {
-  if (refreshing) return;
+function refreshAll(force = false, opts = {}) {
+  if (refreshing && refreshRun) return refreshRun;
+  refreshRun = doRefreshAll(force, opts).finally(() => { refreshRun = null; });
+  return refreshRun;
+}
+async function doRefreshAll(force, { startup = false } = {}) {
   refreshing = true;
   setSettings({ prevRefresh: settings.lastRefresh, lastRefresh: Date.now() });
   const now = Date.now();

@@ -1316,7 +1316,8 @@ function updateNowPlaying() {
     const src = e.image_url || e.show_image;
     navigator.mediaSession.metadata = new MediaMetadata({ title: e.title, artist: e.show_title, album: e.show_title, artwork: src ? [{ src: art(src), sizes: '480x480', type: 'image/jpeg' }] : [] });
   }
-  const full = e ? `${e.show_title || ''}${e.show_title ? ' – ' : ''}${e.title}` : 'Podiverse';
+  // window title: 'Podcast – Episode – Podiverse' (the name of the program comes last)
+  const full = e ? `${e.show_title ? e.show_title + ' – ' : ''}${e.title} – Podiverse` : 'Podiverse';
   document.title = full; api.setTitle(full);
 }
 // Listening time for the statistics: measured in real time (so not doubled at higher speed) and reported to the main process in batches
@@ -1683,8 +1684,13 @@ function peopleRow(list) {
 // At the top of a view, pulling further down (two fingers on the touchpad / mouse wheel upwards, or a finger on a touch screen) shows a
 // circular arrow that turns with the pull; letting go once it is fully turned (PULL_AT) updates: on a show page that show, in 'Discover'
 // the charts / results, elsewhere all podcasts. The pull only counts if the view was already at the top before (so that the momentum of
-// fast scrolling upwards does not trigger it). The arrow keeps turning until the update is finished, at most PULL_SPIN.
-const PULL_AT = 110, PULL_MAX = 150, PULL_SPIN = 3000;
+// fast scrolling upwards does not trigger it). The arrow keeps turning until the update is completely finished.
+const PULL_AT = 110, PULL_MAX = 150;
+// State of the full update (from 'refresh:state'); refreshIdle() resolves when no full update is running
+let refreshRunning = false;
+const refreshWaiters = [];
+api.on('refresh:state', (s) => { refreshRunning = !!s.running; if (!refreshRunning) refreshWaiters.splice(0).forEach((f) => f()); });
+const refreshIdle = () => (refreshRunning ? new Promise((res) => refreshWaiters.push(res)) : Promise.resolve());
 const ptr = h('div', { id: 'ptr', html: icon('refresh', 20) });
 document.body.append(ptr);
 let pull = 0, pullTimer = null, ptrBusy = false, awayAt = 0;
@@ -1705,16 +1711,13 @@ async function endPull() {
   if (pull < PULL_AT || ptrBusy) { resetPull(); return; }
   ptrBusy = true; pull = 0; ptr.classList.add('spin'); paintPull();
   const r = state.route || {};
-  // The arrow turns while the update runs, but at most PULL_SPIN: a full update can take long when feeds do not answer (up to 30 s each) -
-  // its progress is shown at the bottom of the sidebar anyway
-  const job = (async () => {
-    try {
-      if (r.name === 'show') { await api.shows.refresh(r.id); toast(t('show.refreshed')); }
-      else if (r.name === 'discover') await rerender();
-      else await api.shows.refresh(null);
-    } catch (e) { toast(t('show.error', { e: errText(e) })); }
-  })();
-  await Promise.race([job, new Promise((res) => setTimeout(res, PULL_SPIN))]);
+  // The arrow turns until the update is completely finished (a full update that was already running - e.g. the one at startup - is waited
+  // for too; the main process reports its end with 'refresh:state')
+  try {
+    if (r.name === 'show') { await api.shows.refresh(r.id); toast(t('show.refreshed')); }
+    else if (r.name === 'discover') await rerender();
+    else { await api.shows.refresh(null); await refreshIdle(); }
+  } catch (e) { toast(t('show.error', { e: errText(e) })); }
   ptrBusy = false; ptr.classList.remove('spin'); paintPull();
 }
 const pullable = () => main.scrollTop <= 0 && !ptrBusy && performance.now() - awayAt > 400 && !document.querySelector('#overlay > *');
