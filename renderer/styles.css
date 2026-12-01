@@ -504,3 +504,8 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 
 /* gpodder synchronisation: input fields of the account (as wide as the select boxes) */
 .gp-fields .inp { max-width: 360px; }
+
+/* OPML import: list of the new podcasts (one checkbox each; dimmed = excluded by the language/category selection) */
+.picklist .pick-btns { display: flex; gap: 14px; margin: 6px 0 4px; }
+.picklist .pick-box { max-height: 220px; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 8px; }
+.picklist .chk-i.off { opacity: .45; }

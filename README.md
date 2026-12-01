@@ -109,7 +109,11 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
 - **Top bar**: once a view is scrolled, a translucent, blurred bar (light or dark) shows the title of the view; the gear for the settings
   sits in it.
 - **Player**: configurable skip buttons (5-120 s), speed 0.25-2x (capsule button of fixed size, as high as the other player buttons), sleep timer (including "end of episode"), volume, media keys,
-  playback position stored per episode; a click on the episode title in the player opens its information, a click on the podcast name
+  playback position stored per episode, output device selectable (settings, tab "Other"; remembered per device, used again when it is
+  connected again). Playing on after a pause: a streamed episode is loaded anew from its feed address after a pause of more than 2 minutes
+  (tracking redirects often lead to addresses that expire, and servers close idle connections), and every start is watched - if the
+  playback does not get going within 7 seconds, the source is loaded again at the same position (or the position a jump was going to);
+  a click on the episode title in the player opens its information, a click on the podcast name
   opens its show page. Video podcasts are shown large, small (floating) or full screen; opening a view while the video is large switches
   it to the small window, which can be moved by its title bar and resized at its edges and corners (its place is remembered)
 - **Downloads** for offline listening (own folder, 1-5 parallel downloads), optionally automatic for new episodes of a show.
@@ -136,6 +140,8 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   played to the end counts as played) go both ways. The password is stored encrypted with the key store of the system (safeStorage).
 - **Statistics**: listening time, episodes/podcasts heard, top 5 podcasts and categories for several periods (can be switched off)
 - **OPML import/export**: both open a selection dialog with the option "All" (checked at the start) and lists of languages and categories.
+  The import also lists the new podcasts in a collapsible list, each with its own checkbox (a podcast excluded by the language/category
+  selection is shown dimmed); only the checked ones are imported.
   The import first analyses the file (every feed is downloaded once to learn its language and categories) and never adds a podcast that is
   already subscribed (also not duplicates inside the file or the same podcast under another URL); only http(s) addresses are accepted.
   Feeds that fail during the analysis get a second attempt; the ones that still fail are listed by name in a collapsible list.

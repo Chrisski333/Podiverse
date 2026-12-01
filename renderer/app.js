@@ -1224,7 +1224,7 @@ async function playEpisode(id, { autostart = true, at = null } = {}) {
   autoDeleteIfPlayed(); // the previous episode may have become played
   state.ep = e;
   state.ep.saved = !!e.saved;
-  state.needsReload = false; state.lastTime = 0;
+  state.needsReload = false; state.lastTime = 0; loadGen++; seekTarget = null;
   media.src = mediaSrc(e);
   media.playbackRate = state.speed;
   const start = at != null ? at : e.played ? 0 : Math.max(0, e.position - (e.position > 10 ? 2 : 0));
@@ -1238,7 +1238,7 @@ async function playEpisode(id, { autostart = true, at = null } = {}) {
   refreshExtras(); // chapters / transcript / panel of the new episode
   [el.back, el.fwd, el.play].forEach((b) => b.removeAttribute('disabled'));
   if (e.is_video) el.video.removeAttribute('disabled'); else el.video.setAttribute('disabled', '');
-  if (autostart) media.play().catch((err) => toast(t('play.fail', { e: err.message || err })));
+  if (autostart) { state.wantPlay = true; media.play().catch((err) => toast(t('play.fail', { e: err.message || err }))); watchStart(false); }
   refreshRows();
 }
 // Redraw all visible rows (e.g. when the playback state changes)
@@ -1246,22 +1246,56 @@ const refreshRows = () => state.lists.forEach((l) => l.redrawWhere(() => true));
 // Source of an episode: the downloaded file (podiverse-media://), otherwise the address from the feed (streaming)
 const mediaSrc = (e) => (e.dl_state === 'done' ? `podiverse-media://f/${e.id}` : e.audio_url);
 // Recovery: after a connection loss the media element stays in an error state. Set the source again and resume at the last position.
-function reloadSource(autostart) {
+// retried = this is already the second attempt of a start (see watchStart). It resumes where the playback was - or where a jump was going
+// to (seekTarget: while a jump hangs, the element still reports the old position).
+let seekTarget = null, loadGen = 0; // loadGen counts the loads of a source (see togglePlay)
+media.addEventListener('seeking', () => { seekTarget = media.currentTime; });
+media.addEventListener('seeked', () => { seekTarget = null; });
+function reloadSource(autostart, retried) {
   const e = state.ep; if (!e) return;
-  const resumeAt = Math.max(state.lastTime || 0, Number.isFinite(media.currentTime) ? media.currentTime : 0, e.position || 0);
+  const cur = Number.isFinite(media.currentTime) ? media.currentTime : 0;
+  const resumeAt = seekTarget != null ? seekTarget : cur > 0 ? cur : Math.max(state.lastTime || 0, e.position || 0);
+  seekTarget = null; loadGen++;
   state.needsReload = false;
   media.src = mediaSrc(e);
   media.playbackRate = state.speed;
   media.addEventListener('loadedmetadata', () => { if (resumeAt > 0 && Number.isFinite(media.duration) && resumeAt < media.duration - 1) media.currentTime = resumeAt; }, { once: true });
-  if (autostart) media.play().catch((err) => { state.needsReload = true; toast(t('play.noConn')); });
+  const gen = loadGen;
+  if (autostart) { state.wantPlay = true; media.play().catch(() => { if (retried && gen === loadGen) { state.needsReload = true; toast(t('play.noConn')); } }); watchStart(!!retried); }
 }
 // Play/pause. If the media element is unusable after an error, the source is reloaded.
+// Streaming after a pause: many podcasts lead through tracking services to addresses that are only valid for a while, and servers close
+// idle connections - then playing on may hang for a long time or not start at all, without any error. Therefore a streamed episode is
+// loaded anew from its feed address (at the same position) after a pause of more than RESUME_FRESH; and every start is watched (watchStart).
+const RESUME_FRESH = 2 * 60e3;
+let pausedAt = 0;
 function togglePlay() {
   if (!state.ep) return;
-  if (!media.paused) { media.pause(); return; }
-  if (state.needsReload || media.error || media.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) { reloadSource(true); return; }
-  media.play().catch(() => reloadSource(true));
+  if (!media.paused) { state.wantPlay = false; media.pause(); return; }
+  state.wantPlay = true;
+  const stale = state.ep.dl_state !== 'done' && pausedAt && Date.now() - pausedAt > RESUME_FRESH;
+  if (state.needsReload || media.error || media.networkState === HTMLMediaElement.NETWORK_NO_SOURCE || stale) { reloadSource(true); return; }
+  // (a start aborted because the source was set anew - by reloadSource - is no failure)
+  const gen = loadGen;
+  media.play().catch((err) => { if (err && err.name === 'AbortError' && gen !== loadGen) return; if (gen === loadGen) reloadSource(true, true); });
+  watchStart(false);
 }
+// Watches a start: if the playback has not got going after START_WAIT (time does not advance), the source is loaded once more at the same
+// position; if that does not help either, the user gets a notice. Pausing meanwhile ends the watch.
+const START_WAIT = 7000;
+let startWatch = null;
+function watchStart(retried) {
+  clearTimeout(startWatch);
+  const ep = state.ep, t0 = media.currentTime;
+  startWatch = setTimeout(() => {
+    if (!state.wantPlay || state.ep !== ep) return;
+    if (!media.paused && media.currentTime > t0 + 0.3) return; // it plays
+    if (retried) { toast(t('play.noConn')); return; }
+    reloadSource(true, true);
+  }, START_WAIT);
+}
+media.addEventListener('pause', () => { pausedAt = Date.now(); });
+media.addEventListener('playing', () => { pausedAt = 0; });
 // When the internet connection returns and playback had been interrupted, it resumes automatically
 window.addEventListener('online', () => { if (state.needsReload && state.wasPlaying) { state.wasPlaying = false; reloadSource(true); toast(t('play.restored')); } });
 // Title display of the player: a click on the episode title opens its details, a click on the podcast name opens the show page
@@ -1344,6 +1378,7 @@ media.addEventListener('error', () => {
 media.addEventListener('playing', () => { state.wasPlaying = false; });
 // Episode finished: mark as played and - if present - start the next episode from the queue (unless the sleep timer 'at end of episode' is set)
 media.addEventListener('ended', async () => {
+  state.wantPlay = false;
   listenTick = 0; flushListen();
   saveProgress(true, true);
   patchEpisode(state.ep.id, { played: 1, position: 0 });
@@ -1385,7 +1420,7 @@ let sleepTimer = null;
 // Set/clear (null) the timer and confirm
 function setSleep(v) {
   clearTimeout(sleepTimer); state.sleep = v; el.sleep.classList.toggle('on', !!v);
-  if (typeof v === 'number') sleepTimer = setTimeout(() => { media.pause(); setSleep(null); toast(t('sleep.fired')); }, v * 60000);
+  if (typeof v === 'number') sleepTimer = setTimeout(() => { state.wantPlay = false; media.pause(); setSleep(null); toast(t('sleep.fired')); }, v * 60000);
   if (v) toast(v === 'end' ? t('sleep.setEnd') : t('sleep.setMin', { n: v }));
 }
 // Menu for the sleep timer
@@ -1400,8 +1435,9 @@ el.queue.onclick = () => go({ name: 'queue' });
 // (the handlers below make the media keys and the operating system controls work)
 if ('mediaSession' in navigator) {
   const ms = navigator.mediaSession;
-  ms.setActionHandler('play', () => media.play());
-  ms.setActionHandler('pause', () => media.pause());
+  // (through togglePlay, so that playing on after a pause gets the same recovery as the play button)
+  ms.setActionHandler('play', () => { if (media.paused) togglePlay(); });
+  ms.setActionHandler('pause', () => { if (!media.paused) togglePlay(); });
   ms.setActionHandler('seekbackward', () => seekBy(-SET.skipBack));
   ms.setActionHandler('seekforward', () => seekBy(SET.skipFwd));
   ms.setActionHandler('previoustrack', () => seekBy(-SET.skipBack));
@@ -1647,8 +1683,8 @@ function peopleRow(list) {
 // At the top of a view, pulling further down (two fingers on the touchpad / mouse wheel upwards, or a finger on a touch screen) shows a
 // circular arrow that turns with the pull; letting go once it is fully turned (PULL_AT) updates: on a show page that show, in 'Discover'
 // the charts / results, elsewhere all podcasts. The pull only counts if the view was already at the top before (so that the momentum of
-// fast scrolling upwards does not trigger it). The arrow keeps turning until the update is finished.
-const PULL_AT = 110, PULL_MAX = 150;
+// fast scrolling upwards does not trigger it). The arrow keeps turning until the update is finished, at most PULL_SPIN.
+const PULL_AT = 110, PULL_MAX = 150, PULL_SPIN = 3000;
 const ptr = h('div', { id: 'ptr', html: icon('refresh', 20) });
 document.body.append(ptr);
 let pull = 0, pullTimer = null, ptrBusy = false, awayAt = 0;
@@ -1669,11 +1705,16 @@ async function endPull() {
   if (pull < PULL_AT || ptrBusy) { resetPull(); return; }
   ptrBusy = true; pull = 0; ptr.classList.add('spin'); paintPull();
   const r = state.route || {};
-  try {
-    if (r.name === 'show') { await api.shows.refresh(r.id); toast(t('show.refreshed')); }
-    else if (r.name === 'discover') await rerender();
-    else await api.shows.refresh(null);
-  } catch (e) { toast(t('show.error', { e: errText(e) })); }
+  // The arrow turns while the update runs, but at most PULL_SPIN: a full update can take long when feeds do not answer (up to 30 s each) -
+  // its progress is shown at the bottom of the sidebar anyway
+  const job = (async () => {
+    try {
+      if (r.name === 'show') { await api.shows.refresh(r.id); toast(t('show.refreshed')); }
+      else if (r.name === 'discover') await rerender();
+      else await api.shows.refresh(null);
+    } catch (e) { toast(t('show.error', { e: errText(e) })); }
+  })();
+  await Promise.race([job, new Promise((res) => setTimeout(res, PULL_SPIN))]);
   ptrBusy = false; ptr.classList.remove('spin'); paintPull();
 }
 const pullable = () => main.scrollTop <= 0 && !ptrBusy && performance.now() - awayAt > 400 && !document.querySelector('#overlay > *');
@@ -1779,7 +1820,10 @@ const passesFilter = (language, cats, filter) => !filter
 // failed = optional [{ url, title, error }]: podcasts that could not be loaded; they are listed with the reason in a collapsible section under the summary,
 // onRetry(progress, isOpen) = optional async function behind the "check again" link next to that section; progress({ done, total }) reports its
 // progress and isOpen() tells whether this dialog is still on screen (the user may close it while the check is running). It returns true if it took over (it opened an updated dialog, or the import was cancelled meanwhile) and false if nothing changed.
-function openSelectionDialog({ title, hint, summary, failed, onRetry, items, countKey, goLabel, onGo, onCancel }) {
+// pick = true (import): the items have { url, title }; a collapsible list shows the podcasts that would be imported, each with its own
+// checkbox (all checked at the start). A podcast excluded by the language/category selection is shown unchecked and dimmed. onGo then gets
+// the addresses of the checked podcasts as a second argument.
+function openSelectionDialog({ title, hint, summary, failed, onRetry, items, countKey, goLabel, onGo, onCancel, pick }) {
   closeOverlay();
   // Collect the options and how many podcasts belong to each; '' stands for "unknown"
   const langCount = new Map(), catCount = new Map();
@@ -1805,15 +1849,37 @@ function openSelectionDialog({ title, hint, summary, failed, onRetry, items, cou
   const allBox = h('input', { type: 'checkbox', checked: '' });
   const count = h('div', { class: 'ro' });
   let busy = false; // true while the failed podcasts are checked again (the import must not start meanwhile)
-  const goBtn = h('button', { class: 'btn', onclick: () => { const f = currentFilter(); closeOverlay(); onGo(f); } }, goLabel);
-  // Re-sync "All", the counter and the confirm button with the current selection
+  // Podcasts unchecked in the list of new podcasts (pick)
+  const off = new Set();
+  const chosen = () => items.filter((it) => passesFilter(it.language, it.cats, currentFilter()) && !(pick && off.has(it.url)));
+  const goBtn = h('button', { class: 'btn', onclick: () => { const f = currentFilter(), urls = pick ? chosen().map((it) => it.url) : undefined; closeOverlay(); onGo(f, urls); } }, goLabel);
+  const pickRows = []; // [{ it, cb, row }]
+  const pickHead = h('summary');
+  // Re-sync "All", the counter, the list of new podcasts and the confirm button with the current selection
   const update = () => {
     const f = currentFilter();
     allBox.checked = isAll();
-    const n = items.filter((it) => passesFilter(it.language, it.cats, f)).length;
+    const n = chosen().length;
     count.textContent = t(countKey, { n, total: items.length });
     goBtn.disabled = busy || n === 0;
+    for (const { it, cb, row } of pickRows) {
+      const passes = passesFilter(it.language, it.cats, f);
+      cb.disabled = !passes; cb.checked = passes && !off.has(it.url);
+      row.classList.toggle('off', !passes); row.title = passes ? it.url : t('imp.excluded');
+    }
+    if (pick) pickHead.textContent = t('imp.newList', { n, total: items.length });
   };
+  // List of the new podcasts (pick): sorted by name, 'All' / 'None' at the top
+  const pickList = pick && items.length ? (() => {
+    for (const it of [...items].sort((a, b) => String(a.title).localeCompare(String(b.title), LOC, { sensitivity: 'base', numeric: true }))) {
+      const cb = h('input', { type: 'checkbox', checked: '', onchange: (ev) => { if (ev.target.checked) off.delete(it.url); else off.add(it.url); update(); } });
+      pickRows.push({ it, cb, row: h('label', { class: 'chk-i' }, cb, it.title || it.url) });
+    }
+    const setAll = (on) => { for (const { it, cb } of pickRows) if (!cb.disabled) { if (on) off.delete(it.url); else off.add(it.url); } update(); };
+    return h('details', { class: 'faillist picklist' }, pickHead,
+      h('div', { class: 'pick-btns' }, h('button', { class: 'link-btn', onclick: () => setAll(true) }, t('imp.pickAll')), h('button', { class: 'link-btn', onclick: () => setAll(false) }, t('imp.pickNone'))),
+      h('div', { class: 'pick-box' }, pickRows.map((r) => r.row)));
+  })() : null;
   // "All" checked -> select everything, unchecked -> clear everything
   allBox.onchange = () => {
     for (const d of dims) sel[d.key] = new Set(allBox.checked ? d.opts.map((o) => o.v) : []);
@@ -1846,6 +1912,7 @@ function openSelectionDialog({ title, hint, summary, failed, onRetry, items, cou
       h('details', { class: 'faillist' }, h('summary', null, t('imp.failedList', { n: failed.length })),
         h('ul', null, failed.map((f) => h('li', { title: f.url }, f.title, f.error ? h('span', { class: 'why' }, ' – ' + errText(f.error)) : null)))),
       onRetry ? recheck : null) : null,
+    pickList,
     h('div', { class: 'expcols' }, dims.filter((d) => d.opts.length).map(list)),
     count,
     h('div', { class: 'btns end' }, h('button', { class: 'btn sec', onclick: dismiss }, t('info.cancel')), goBtn));
@@ -1905,15 +1972,15 @@ function showSelection(r) {
       showSelection(r2);
       return true;
     },
-    items: r.items, countKey: 'imp.count', goLabel: t('imp.go'), onCancel: () => api.opml.cancel(),
-    onGo: async (filter) => {
+    items: r.items, countKey: 'imp.count', goLabel: t('imp.go'), onCancel: () => api.opml.cancel(), pick: true,
+    onGo: async (filter, urls) => {
       // The subscriptions are created in the background after the dialog is closed, and the shows only appear in the overview
       // once everything is done. A hint in the sidebar (with progress) tells the user that the import is still working.
       const hint = $('#import-state');
       hint.textContent = t('imp.running', { done: 0, total: 1 });
       const stop = api.on('opml:progress', (d) => { if (d.run) hint.textContent = t('imp.running', d); });
       let res;
-      try { res = await api.opml.run(filter); } finally { stop(); }
+      try { res = await api.opml.run(filter, urls); } finally { stop(); }
       if (!res) { hint.textContent = ''; return; }
       hint.textContent = t('imp.finishing');
       toast(t('opml.result', { ok: res.ok, total: res.total }) + (res.dup ? t('opml.dup', { n: res.dup }) : '') + (res.fail ? t('opml.fail', { n: res.fail }) : '') + (res.skipped ? t('opml.skipped', { n: res.skipped }) : ''));
@@ -2266,7 +2333,7 @@ async function saveSetting(patch) { SET = { ...SET, ...(await api.settings.set(p
 //   Downloads: download folder and parallelism, delete downloads after playing
 //   Notifications: new episodes, finished downloads, next episode starts (plus a hint on the per-podcast switch in the info window)
 //   Sync:      synchronisation across devices (see syncSection) and with podcast apps such as AntennaPod (see gpodderSection)
-//   Other:     skip distances, statistics
+//   Other:     skip distances, output device, statistics, update notice
 // Open tab of the settings window ('ui' = interface, 'pod' = podcasts, 'dl' = downloads, 'notify' = notifications, 'sync' = synchronisation, 'misc' = other)
 let settingsTab = 'ui';
 async function openSettings() {
@@ -2344,12 +2411,53 @@ async function openSettings() {
     panel('misc',
       row(t('set.skipBack'), sel(SET.skipBack, SKIP_OPTS.map((n) => [n, t('set.sec', { n })]), async (v) => { await saveSetting({ skipBack: +v }); updateSkipUI(); })),
       row(t('set.skipFwd'), sel(SET.skipFwd, SKIP_OPTS.map((n) => [n, t('set.sec', { n })]), async (v) => { await saveSetting({ skipFwd: +v }); updateSkipUI(); })),
+      outputRow(row),
       h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.stats !== false ? { checked: '' } : {}), onchange: async (ev) => { await saveSetting({ stats: ev.target.checked }); applyStatsUI(); } }), t('set.stats')),
       updateSection()),
     // Tab 'Sync': synchronisation across devices (folder) and with podcast apps (gpodder)
     panel('sync', await syncSection(), await gpodderSection()),
     h('div', { class: 'set-ver' }, h('button', { class: 'link-btn', title: t('menu.about'), onclick: openAbout }, 'Podiverse ' + (SET.version || ''))));
   overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
+}
+// Audio output device (setting in the tab 'Other', kept per device in the browser storage as { id, label }): the media element plays on it
+// (setSinkId). Device ids can change (e.g. after an update of the system); a device that is not found by its id is looked for by its name.
+// If it is not connected, the system default plays - and when it is connected again (event 'devicechange') it is used again.
+let audioSink = null;
+try { audioSink = JSON.parse(localStorage.getItem('audioSink') || 'null'); } catch {}
+const outputDevices = async () => { try { return (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default' && d.deviceId !== 'communications'); } catch { return []; } };
+async function applySink() {
+  if (typeof media.setSinkId !== 'function') return;
+  let id = '';
+  if (audioSink && audioSink.id) {
+    const list = await outputDevices();
+    const d = list.find((x) => x.deviceId === audioSink.id) || list.find((x) => x.label && x.label === audioSink.label);
+    if (d) id = d.deviceId;
+  }
+  if (media.sinkId !== id) { try { await media.setSinkId(id); } catch { /* the device cannot be used: the default plays */ } }
+}
+if (navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', () => { applySink(); if (outputPaint) outputPaint(); });
+applySink();
+let outputPaint = null;
+// Row 'Output device' of the settings: system default and the devices found; a chosen device that is not connected stays in the list (marked)
+function outputRow(row) {
+  const s = h('select', { class: 'sel', onchange: async (ev) => {
+    const v = ev.target.value, o = ev.target.selectedOptions[0];
+    audioSink = v ? { id: v, label: o.dataset.label || '' } : null;
+    try { if (audioSink) localStorage.setItem('audioSink', JSON.stringify(audioSink)); else localStorage.removeItem('audioSink'); } catch {}
+    await applySink();
+  } });
+  const paint = async () => {
+    const list = await outputDevices();
+    const opts = [h('option', { value: '' }, t('set.outputDefault'))];
+    for (const d of list) opts.push(h('option', { value: d.deviceId, 'data-label': d.label }, d.label || t('set.outputUnnamed')));
+    if (audioSink && !list.some((d) => d.deviceId === audioSink.id || (d.label && d.label === audioSink.label))) opts.push(h('option', { value: audioSink.id, 'data-label': audioSink.label }, t('set.outputMissing', { l: audioSink.label || '?' })));
+    s.replaceChildren(...opts);
+    const cur = audioSink ? (list.find((d) => d.deviceId === audioSink.id || (d.label && d.label === audioSink.label)) || {}).deviceId || audioSink.id : '';
+    s.value = cur;
+  };
+  outputPaint = () => { if (s.isConnected) paint(); else outputPaint = null; };
+  paint();
+  return row(t('set.output'), s);
 }
 // Update notice in the settings (tab 'Other'): automatic check on/off, 'Check now' with the result
 function updateSection() {

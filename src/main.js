@@ -1458,14 +1458,16 @@ function registerIpc() {
   });
   // Abort the import (while analysing or when the selection dialog is closed)
   handle('opml:cancel', () => { if (importSession) importSession.cancelled = true; importSession = null; });
-  // OPML import, step 3: subscribe to the analysed feeds that match the filter (null = all).
+  // OPML import, step 3: subscribe to the analysed feeds that match the filter (null = all) and - if given - are among the feed addresses
+  // 'urls' the user left checked in the list of new podcasts.
   // The feeds are downloaded again here instead of keeping every parsed feed in memory after the analysis (big files would need a lot of memory);
   // loadFeed repeats the duplicate check right before subscribing. Returns the counters for the result message.
-  handle('opml:run', async (filter) => {
+  handle('opml:run', async (filter, urls) => {
     const s = importSession; if (!s) return null;
     importSession = null;
     const f = normalizeFilter(filter);
-    const chosen = s.items.filter((i) => passesFilter(i.language, i.cats, f));
+    const picked = Array.isArray(urls) ? new Set(urls.map(String)) : null;
+    const chosen = s.items.filter((i) => passesFilter(i.language, i.cats, f) && (!picked || picked.has(i.url)));
     let ok = 0, dup = s.dup, fail = s.fail;
     let done = 0;
     // The UI shows a "still importing" hint with this progress until the new shows are visible in the overview.
