@@ -579,6 +579,37 @@ function syncUse(dir) {
   return { settings: publicSettings() };
 }
 
+/* ---------- Playlists and queue ---------- */
+const cleanName = (name) => String(name || '').trim().slice(0, 200) || 'Playlist';
+// Creates a playlist with the episodes 'ids' (in this order); returns its id
+function createPlaylist(name, ids) {
+  const now = Date.now();
+  return DB.tx(db, () => {
+    const id = Number(run('INSERT INTO playlists(name, created_at, updated_at) VALUES(?, ?, ?)', cleanName(name), now, now).lastInsertRowid);
+    const ins = db.prepare('INSERT OR IGNORE INTO playlist_items(playlist_id, episode_id, ord) VALUES(?, ?, ?)');
+    ids.forEach((e, i) => ins.run(id, Number(e), i + 1));
+    return id;
+  });
+}
+// Covers of the first four episodes (for the picture of a playlist)
+const playlistCovers = (id) => all(`SELECT COALESCE(e.image_url, s.image_url) AS img FROM playlist_items i JOIN episodes e ON e.id = i.episode_id JOIN shows s ON s.id = e.show_id
+  WHERE i.playlist_id = ? ORDER BY i.ord LIMIT 4`, id).map((r) => r.img).filter(Boolean);
+// Moves the entry with the episode 'epId' in an ordered table (queue or playlist_items of the playlist 'pid'): to = 'up' | 'down' | 'top' |
+// 'bottom'. The order is rewritten as 1, 2, 3, ... Returns true if something moved.
+function moveIn(table, ordCol, epCol, epId, to, pid) {
+  const where = pid == null ? '' : ' WHERE playlist_id = ' + Number(pid);
+  const ids = all(`SELECT ${epCol} AS e FROM ${table}${where} ORDER BY ${ordCol}`).map((r) => r.e);
+  const i = ids.indexOf(Number(epId)); if (i < 0) return false;
+  const j = to === 'up' ? i - 1 : to === 'down' ? i + 1 : to === 'top' ? 0 : to === 'bottom' ? ids.length - 1 : i;
+  if (j < 0 || j >= ids.length || j === i) return false;
+  ids.splice(j, 0, ids.splice(i, 1)[0]);
+  DB.tx(db, () => {
+    if (table === 'queue') { run('DELETE FROM queue'); ids.forEach((e, k) => run('INSERT INTO queue(ord, episode_id) VALUES(?, ?)', k + 1, e)); }
+    else ids.forEach((e, k) => run('UPDATE playlist_items SET ord=? WHERE playlist_id=? AND episode_id=?', k + 1, pid, e));
+  });
+  return true;
+}
+
 // Loads a feed and stores it (opts.subscribe = also subscribe; duplicates are checked first). Without subscribe only a preview show is created.
 const loadFeed = (url, opts = {}) => updaterCall('load', { url: String(url || ''), opts });
 // Updates a single show (force: not conditional, also an unchanged feed is read)
@@ -1033,17 +1064,17 @@ const MENU_EN = {
   about: 'About Podiverse', settings: 'Settings…', hide: 'Hide Podiverse', hideOthers: 'Hide Others', showAll: 'Show All', quit: 'Quit Podiverse',
   file: 'File', addFeed: 'Add Feed…', import: 'Import OPML…', export: 'Export OPML…', refresh: 'Refresh All', close: 'Close Window',
   edit: 'Edit', undo: 'Undo', redo: 'Redo', cut: 'Cut', copy: 'Copy', paste: 'Paste', selectAll: 'Select All',
-  view: 'View', home: 'Recommendations', discover: 'Discover', shows: 'Shows', latest: 'Latest Episodes', queue: 'Up Next', saved: 'Saved', downloads: 'Downloads',
+  view: 'View', nowplaying: 'Now Playing', home: 'Recommendations', discover: 'Discover', shows: 'Shows', latest: 'Latest Episodes', playlists: 'Playlists', saved: 'Saved', downloads: 'Downloads',
   search: 'Search', stats: 'Statistics', fullscreen: 'Enter Full Screen',
   playback: 'Playback', playPause: 'Play/Pause', back: 'Skip Back', fwd: 'Skip Forward',
-  window: 'Window', minimize: 'Minimize', zoom: 'Zoom', front: 'Bring All to Front',
+  window: 'Window', minimize: 'Minimize', zoom: 'Zoom', front: 'Bring All to Front', help: 'Help', helpItem: 'Podiverse Help',
 };
 let menuState = { labels: MENU_EN, discoverOn: true, homeOn: true, stats: true };
 function buildMacMenu(update) {
   menuState = { ...menuState, ...update, labels: { ...MENU_EN, ...((update && update.labels) || menuState.labels) } };
   const L = menuState.labels;
   const cmd = (c) => () => send('menu:cmd', c);
-  const views = ['home', 'discover', 'shows', 'latest', 'queue', 'saved', 'downloads'].filter((v) => (v !== 'discover' || menuState.discoverOn) && (v !== 'home' || menuState.homeOn));
+  const views = ['nowplaying', 'home', 'discover', 'shows', 'latest', 'playlists', 'saved', 'downloads'].filter((v) => (v !== 'discover' || menuState.discoverOn) && (v !== 'home' || menuState.homeOn));
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Podiverse', submenu: [
       // (own window of the UI instead of the standard panel: it shows the icon in the chosen color)
@@ -1075,6 +1106,8 @@ function buildMacMenu(update) {
     { label: L.window, role: 'window', submenu: [
       { role: 'minimize', label: L.minimize }, { role: 'zoom', label: L.zoom }, { type: 'separator' }, { role: 'front', label: L.front },
     ] },
+    // (role 'help' gives the menu the search field of macOS)
+    { label: L.help, role: 'help', submenu: [{ label: L.helpItem, accelerator: 'CmdOrCtrl+?', click: cmd('help') }] },
   ]));
 }
 
@@ -1404,13 +1437,67 @@ function registerIpc() {
 
   // Queue ('Up next'): ids, add (front or back), remove, clear and take the next episode.
   // The order is stored in the column 'ord'; inserting at the front = smallest value minus 1.
+  // A change made by the user turns the queue into an own list (it is no longer the playlist it was started from, see queue_playlist);
+  // removing the episode that starts playing (auto) is no such change.
+  const queueOwn = () => run("UPDATE sync_meta SET v=0 WHERE k='queue_playlist'");
   handle('queue:ids', () => all('SELECT episode_id FROM queue ORDER BY ord').map((r) => r.episode_id));
   handle('queue:add', (id, next) => {
     const o = get(`SELECT ${next ? 'COALESCE(MIN(ord),1)-1' : 'COALESCE(MAX(ord),0)+1'} AS o FROM queue`).o;
-    run('INSERT OR REPLACE INTO queue(ord, episode_id) VALUES(?,?)', o, id); dataChanged();
+    run('INSERT OR REPLACE INTO queue(ord, episode_id) VALUES(?,?)', o, id); queueOwn(); dataChanged();
   });
-  handle('queue:remove', (id) => { run('DELETE FROM queue WHERE episode_id=?', id); dataChanged(); });
-  handle('queue:clear', () => { run('DELETE FROM queue'); dataChanged(); });
+  handle('queue:remove', (id, auto) => { run('DELETE FROM queue WHERE episode_id=?', id); if (!auto) queueOwn(); dataChanged(); });
+  handle('queue:clear', () => { run('DELETE FROM queue'); queueOwn(); dataChanged(); });
+  // Moves an episode of the queue: to = 'up' | 'down' | 'top' | 'bottom'
+  handle('queue:move', (id, to) => { if (moveIn('queue', 'ord', 'episode_id', id, to, null)) { queueOwn(); dataChanged(); } });
+  // The playlist the queue was started from (playlists:play), as long as it was not changed - null if the queue is an own list
+  handle('queue:source', () => {
+    const pid = (get("SELECT v FROM sync_meta WHERE k='queue_playlist'") || {}).v || 0;
+    if (!pid || !get('SELECT 1 FROM queue LIMIT 1')) return null;
+    const p = get('SELECT id, name FROM playlists WHERE id=?', pid);
+    return p || null;
+  });
+  // Saves the queue as a new playlist (in its order); the queue then counts as started from it
+  handle('queue:saveAs', (name) => {
+    const ids = all('SELECT episode_id FROM queue ORDER BY ord').map((r) => r.episode_id);
+    const id = createPlaylist(name, ids);
+    run("UPDATE sync_meta SET v=? WHERE k='queue_playlist'", id); dataChanged();
+    return id;
+  });
+
+  // Playlists (see the tables playlists / playlist_items in db.js)
+  handle('playlists:list', () => all(`SELECT p.id, p.name, p.updated_at, COUNT(i.episode_id) AS n, COALESCE(SUM(e.duration), 0) AS secs
+      FROM playlists p LEFT JOIN playlist_items i ON i.playlist_id = p.id LEFT JOIN episodes e ON e.id = i.episode_id GROUP BY p.id ORDER BY p.name COLLATE NOCASE`)
+    .map((p) => ({ ...p, covers: playlistCovers(p.id) })));
+  handle('playlists:get', (id) => {
+    const p = get(`SELECT p.id, p.name, COUNT(i.episode_id) AS n, COALESCE(SUM(e.duration), 0) AS secs FROM playlists p LEFT JOIN playlist_items i ON i.playlist_id = p.id
+      LEFT JOIN episodes e ON e.id = i.episode_id WHERE p.id = ? GROUP BY p.id`, id);
+    return p ? { ...p, covers: playlistCovers(p.id) } : null;
+  });
+  handle('playlists:create', (name, ids) => { const id = createPlaylist(name, Array.isArray(ids) ? ids : []); dataChanged(); return id; });
+  handle('playlists:rename', (id, name) => { run('UPDATE playlists SET name=?, updated_at=? WHERE id=?', cleanName(name), Date.now(), id); dataChanged(); });
+  handle('playlists:delete', (id) => { run('DELETE FROM playlists WHERE id=?', id); run("UPDATE sync_meta SET v=0 WHERE k='queue_playlist' AND v=?", id); dataChanged(); });
+  // Adds an episode at the end; returns false if it is in the playlist already
+  handle('playlists:add', (id, epId) => {
+    if (get('SELECT 1 FROM playlist_items WHERE playlist_id=? AND episode_id=?', id, epId)) return false;
+    run('INSERT INTO playlist_items(playlist_id, episode_id, ord) VALUES(?, ?, (SELECT COALESCE(MAX(ord), 0) + 1 FROM playlist_items WHERE playlist_id=?))', id, epId, id);
+    run('UPDATE playlists SET updated_at=? WHERE id=?', Date.now(), id); dataChanged();
+    return true;
+  });
+  handle('playlists:remove', (id, epId) => { run('DELETE FROM playlist_items WHERE playlist_id=? AND episode_id=?', id, epId); run('UPDATE playlists SET updated_at=? WHERE id=?', Date.now(), id); dataChanged(); });
+  handle('playlists:move', (id, epId, to) => { if (moveIn('playlist_items', 'ord', 'episode_id', epId, to, id)) { run('UPDATE playlists SET updated_at=? WHERE id=?', Date.now(), id); dataChanged(); } });
+  // Plays a playlist: its episodes become the queue ('Up next'); returns the id of the first one (the UI starts it, which takes it out of
+  // the queue) or null if the playlist is empty
+  handle('playlists:play', (id) => {
+    const ids = all('SELECT episode_id FROM playlist_items WHERE playlist_id=? ORDER BY ord', id).map((r) => r.episode_id);
+    if (!ids.length) return null;
+    DB.tx(db, () => {
+      run('DELETE FROM queue');
+      ids.forEach((e, i) => run('INSERT INTO queue(ord, episode_id) VALUES(?, ?)', i + 1, e));
+      run("UPDATE sync_meta SET v=? WHERE k='queue_playlist'", id);
+    });
+    dataChanged();
+    return ids[0];
+  });
   handle('queue:pop', () => {
     const r = get('SELECT ord, episode_id FROM queue ORDER BY ord LIMIT 1');
     if (!r) return null; run('DELETE FROM queue WHERE ord=?', r.ord); dataChanged(); return r.episode_id;
@@ -1618,7 +1705,7 @@ app.whenReady().then(async () => {
   X.cleanup(); // old chapter/transcript files
   // (with the synchronisation on, shows that were unsubscribed are kept: their row records the unsubscription for the other devices)
   run(`DELETE FROM shows WHERE subscribed=0 AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.show_id=shows.id AND
-       (e.saved=1 OR e.dl_state IS NOT NULL OR e.position>0 OR e.played=1 OR e.id IN (SELECT episode_id FROM queue)))
+       (e.saved=1 OR e.dl_state IS NOT NULL OR e.position>0 OR e.played=1 OR e.id IN (SELECT episode_id FROM queue) OR e.id IN (SELECT episode_id FROM playlist_items)))
        AND last_refresh < ? AND (sub_ts = 0 OR ? = 0)`, Date.now() - 3600e3, settings.syncDir ? 1 : 0);
 
   // podiverse-media://f/<episode id>: serves the downloaded file of the episode (the path comes from the database, never from the URL)

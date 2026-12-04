@@ -219,6 +219,7 @@ function create(ctx) {
         want.forEach((id, i) => ins.run(i + 1, id));
         // (the triggers set the time stamp to now - the queue keeps the one of the device it came from)
         d.prepare("UPDATE sync_meta SET v=? WHERE k='queue_ts'").run(queue.ts);
+        d.prepare("UPDATE sync_meta SET v=0 WHERE k='queue_playlist'").run(); // (the queue of another device is no playlist of this one)
         r.changed = true;
       }
     });

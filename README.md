@@ -34,7 +34,7 @@ npm run icon         # regenerate build/icon.png
 
 All three platforms can also be built on GitHub: the workflow `.github/workflows/build.yml` (Actions tab -> "Build" -> "Run workflow",
 or push a tag such as `v1.5.1`, or push to a `main-*` branch with `[build]` in the commit message) builds macOS (Apple silicon + Intel),
-Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v1.9.4`; building a version again
+Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v2.0.0`; building a version again
 replaces its files). Releases do not use the storage for Actions artifacts. The newest release is kept; older ones are deleted 7 days
 after a newer one appeared, at most 10 are kept (also daily, once the workflow is on the default branch).
 
@@ -75,7 +75,19 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   (collected into one notification; a podcast can be excluded in its info window; only episodes of the last 7 days), finished downloads
   and the start of the next episode from "Up next" (both only while Podiverse is in the background). A click opens the matching place
 - **Unsubscribe**: also from the info window (bottom left); the app asks first (with "Don't ask again"; can be switched in the settings)
-- **Library**: shows, latest episodes, up next (queue), saved, downloaded. "Latest episodes" shows the episodes published within the period chosen in the
+- **Now Playing** (top of the sidebar): the episode that is playing - cover, date and length, title, podcast, play/pause, add to a
+  playlist, details, people, description, chapters and transcript (it follows the playback inside its own box) - and below it **Up Next**:
+  the episodes played afterwards, either the playlist that was started (named, with a link) or an own selection (episode menu: "Play
+  next" / "Add to Up Next"); entries can be moved (up, down, to the top) or removed, an own selection can be saved as a playlist, and the
+  list can be cleared. The search field searches Up Next. (Up Next replaces the former view of the same name; the player button opens
+  Now Playing.)
+- **Playlists**: own view with all playlists (picture of the first covers, number of episodes, length; right click: play, rename,
+  delete) and one view per playlist (play, rename, delete with confirmation, episodes moved up/down/to the top or removed through their
+  menu). Episodes are added through their menu or the details ("Add to playlist…": an existing playlist or a new one with the episode).
+  Playing a playlist turns it into Up Next. Tables `playlists` / `playlist_items`; not synchronised between devices.
+- **Help**: question mark next to the gear, macOS menu "Help" (Cmd+?) and F1 - topics on the left, text on the right, in all languages
+  of the UI (`renderer/help.js`).
+- **Library**: shows, latest episodes, playlists, saved, downloaded. "Latest episodes" shows the episodes published within the period chosen in the
   settings (since the last update, 24 h, 48 h, 7 days (default), 14 days, last month, unlimited); "since the last update" means published after the
   full update before the most recent one, i.e. the episodes the most recent update brought
 - **Covers**: without a cover image a placeholder appears - a gradient of the chosen button color with the app logo in a paler shade of that color
@@ -109,8 +121,8 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
 - **Top bar**: once a view is scrolled, a translucent, blurred bar (light or dark) shows the title of the view; the gear for the settings
   sits in it.
 - **Player**: configurable skip buttons (5-120 s), speed 0.25-2x (capsule button of fixed size, as high as the other player buttons), sleep timer (including "end of episode"), volume, media keys,
-  playback position stored per episode, output device selectable (settings, tab "Other"; remembered per device, used again when it is
-  connected again). Playing on after a pause: a streamed episode is loaded anew from its feed address after a pause of more than 2 minutes
+  playback position stored per episode, output device selectable (button in the player and settings, tab "Other"; remembered per device,
+  used again when it is connected again). Playing on after a pause: a streamed episode is loaded anew from its feed address after a pause of more than 2 minutes
   (tracking redirects often lead to addresses that expire, and servers close idle connections), and every start is watched - if the
   playback does not get going within 7 seconds, the source is loaded again at the same position (or the position a jump was going to);
   a click on the episode title in the player opens its information, a click on the podcast name
@@ -141,15 +153,16 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
 - **Statistics**: listening time, episodes/podcasts heard, top 5 podcasts and categories for several periods (can be switched off)
 - **OPML import/export**: both open a selection dialog with the option "All" (checked at the start) and lists of languages and categories.
   The import also lists the new podcasts in a collapsible list, each with its own checkbox (a podcast excluded by the language/category
-  selection is shown dimmed); only the checked ones are imported.
+  selection is shown dimmed), and the filters of languages and categories sit inside that list below the podcasts; only the checked ones
+  are imported.
   The import first analyses the file (every feed is downloaded once to learn its language and categories) and never adds a podcast that is
   already subscribed (also not duplicates inside the file or the same podcast under another URL); only http(s) addresses are accepted.
   Feeds that fail during the analysis get a second attempt; the ones that still fail are listed by name in a collapsible list.
   A "check again" link next to that list tries them once more (a single attempt per click) (e.g. after the connection or the server is back) and updates the lists and numbers.
   While the import is running in the background, a hint with the progress is shown in the sidebar
-- **macOS menu bar**: own menu in the language of the UI (Podiverse, File, Edit, View, Playback, Window) with shortcuts:
-  Cmd+, settings, Cmd+N add feed, Cmd+R refresh all, Cmd+1...7 views, Cmd+F search, Cmd+Left/Right skip.
-  On Windows and Linux (no menu bar) the same shortcuts work with Ctrl (plus F5 = refresh all)
+- **macOS menu bar**: own menu in the language of the UI (Podiverse, File, Edit, View, Playback, Window, Help) with shortcuts:
+  Cmd+, settings, Cmd+N add feed, Cmd+R refresh all, Cmd+1...8 views, Cmd+F search, Cmd+Left/Right skip, Cmd+? help.
+  On Windows and Linux (no menu bar) the same shortcuts work with Ctrl (plus F5 = refresh all, F1 = help)
 - **Operating system integration**: macOS - closing the window only hides it (playback goes on, the Dock icon brings it back), Dock menu
   with play/pause and skipping, dark mode support declared in the app package. Windows - app id for taskbar/shortcuts/media overlay,
   buttons skip back / play-pause / skip forward in the taskbar preview. Linux - menu categories Audio/Player and search keywords.

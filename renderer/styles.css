@@ -288,8 +288,9 @@ input[type=range]:hover::-webkit-slider-thumb { opacity: 1; }
 .stage-big #topbar { background: none; -webkit-backdrop-filter: none; backdrop-filter: none; border-bottom-color: transparent; }
 .stage-big #topbar-title { opacity: 0; }
 /* Settings window and gear button: rows (.set-row), select boxes (.sel), toggle (.seg), checkboxes (.set-check) */
-#btn-settings { margin-left: auto; color: var(--fg2); pointer-events: auto; flex: none; }
-#btn-settings:hover { color: var(--fg); }
+#btn-settings, #btn-help { color: var(--fg2); pointer-events: auto; flex: none; }
+#btn-help { margin-left: auto; }
+#btn-settings:hover, #btn-help:hover { color: var(--fg); }
 .sheet.set { width: min(790px, 92vw); padding: 24px 26px 22px; }
 .sheet.set h2 { margin: 0 0 18px; font-size: 21px; }
 /* Tabs of the settings window: the open tab has an accent-colored underline; the panels have a minimum height so that the window does not jump */
@@ -509,3 +510,39 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 .picklist .pick-btns { display: flex; gap: 14px; margin: 6px 0 4px; }
 .picklist .pick-box { max-height: 220px; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 8px; }
 .picklist .chk-i.off { opacity: .45; }
+
+/* ---- 'Now playing' ---- */
+.np-head .np-meta { color: var(--fg2); font-size: 12px; text-transform: uppercase; margin-bottom: 4px; }
+.np-head h1.np-h1 { font-size: 26px; line-height: 1.2; margin: 0 0 6px; }
+.np-desc { margin-top: 6px; }
+.np-box { border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 18px; }
+.np-box .ch-list { max-height: 260px; }
+.np-tr .tr-wrap { display: flex; flex-direction: column; }
+.np-tr .tr-list { max-height: 420px; }
+/* transcript in the side panel: the box fills the panel */
+.pn-body .tr-wrap { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.tr-wrap .tr-list { flex: 1 1 auto; min-height: 0; }
+/* ---- Playlists ---- */
+.pl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 22px 18px; }
+.pl-cover { display: grid; place-items: center; background: linear-gradient(135deg, var(--fill), var(--accent2)); color: rgba(255,255,255,.8); }
+.pl-cover.four { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 1px; background: var(--line); }
+.pl-cover > img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pl-cover::before { display: none; }
+.pl-head .pl-cover { width: 220px; flex: none; }
+/* menu of the output devices (above the button) */
+.out-menu { min-width: 240px; }
+/* ---- Help window: topics on the left, text on the right ---- */
+.sheet.help { width: min(860px, 94vw); height: min(640px, 86vh); display: flex; flex-direction: column; }
+.sheet.help h2 { margin: 0 0 14px; }
+.help-cols { display: flex; gap: 20px; flex: 1; min-height: 0; }
+.help-nav { width: 220px; flex: none; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; border-right: 1px solid var(--line); padding-right: 12px; }
+.help-nav button { text-align: left; padding: 7px 10px; border-radius: var(--radius); color: var(--fg2); font-size: 13.5px; }
+.help-nav button:hover { background: var(--hover); color: var(--fg); }
+.help-nav button.on { background: var(--card); color: var(--fg); font-weight: 600; }
+.help-body { flex: 1; overflow-y: auto; font-size: 14px; line-height: 1.55; padding-right: 6px; }
+.help-body h3 { margin: 2px 0 10px; font-size: 18px; }
+.help-body p { margin: 0 0 10px; }
+.help-body ul { margin: 0 0 10px; padding-left: 20px; }
+.help-body li { margin-bottom: 4px; }
+/* OPML import: filters inside the list of new podcasts */
+.picklist .expcols { margin-top: 12px; }

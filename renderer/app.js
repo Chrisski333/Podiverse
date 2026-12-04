@@ -55,6 +55,10 @@ const ICONS = {
   close: `<path ${S} d="M6 6l12 12M18 6L6 18"/>`,
   chapters: `<path ${S} d="M9 6h11M9 12h11M9 18h11"/><circle fill="currentColor" cx="4.5" cy="6" r="1.5"/><circle fill="currentColor" cx="4.5" cy="12" r="1.5"/><circle fill="currentColor" cx="4.5" cy="18" r="1.5"/>`,
   transcript: `<path ${S} d="M5 4h14a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-8l-4 3.5V17H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path ${S} d="M8 8.5h8M8 12.5h5"/>`,
+  nowplaying: `<path ${S} d="M5 10v4M9 6v12M13 9v6M17 4v16M21 10v4"/>`,
+  playlist: `<path ${S} d="M4 6h11M4 11h11M4 16h6"/><circle ${S} cx="16" cy="17" r="2.5"/><path ${S} d="M18.5 17V8l3-1"/>`,
+  help: `<circle ${S} cx="12" cy="12" r="9"/><path ${S} d="M9.5 9.5a2.6 2.6 0 0 1 5 .9c0 1.7-2.5 2.2-2.5 3.9M12 17.3v.01"/>`,
+  speaker: `<path ${S} d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path ${S} d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>`,
   person: `<circle ${S} cx="12" cy="8" r="4"/><path ${S} d="M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6"/>`,
   link: `<path ${S} d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.2 1.2M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/>`,
   volume: `<path ${S} d="M4 9.5v5h4l5 4v-13l-5 4zM16.5 9a4 4 0 0 1 0 6"/>`,
@@ -354,12 +358,13 @@ function patchEpisode(id, f) {
 /* ================= Navigation ================= */
 // Entries of the sidebar: id = name of the view (VIEWS), label = translation key, icon; { h } = sub heading
 const NAV = [
+  { id: 'nowplaying', label: 'nav.nowplaying', icon: 'nowplaying' },
   { id: 'home', label: 'nav.home', icon: 'play' },
   { id: 'discover', label: 'nav.discover', icon: 'compass' },
   { h: 'nav.library' },
   { id: 'shows', label: 'nav.shows', icon: 'shows' },
   { id: 'latest', label: 'nav.latest', icon: 'clock' },
-  { id: 'queue', label: 'nav.queue', icon: 'queue' },
+  { id: 'playlists', label: 'nav.playlists', icon: 'playlist' },
   { id: 'saved', label: 'nav.saved', icon: 'bookmark' },
   { id: 'downloads', label: 'nav.downloads', icon: 'download' },
 ];
@@ -394,7 +399,8 @@ function disposeView() {
 // A video shown in the large stage would cover the view, so navigating switches it to the small window (keepStage: rebuilding the
 // same view, e.g. after a language change or new data, leaves it alone).
 async function go(route, { replace = false, keepStage = false } = {}) {
-  // A view that is switched off in the settings: go to the start view instead
+  // A view that is switched off in the settings: go to the start view instead ('Up next' became part of 'Now playing' in 2.0)
+  if (route.name === 'queue') route = { name: 'nowplaying' };
   if (!viewOn(route.name)) route = { name: viewOn('home') ? 'home' : 'shows' };
   if (!keepStage && state.stageMode === 'big') setStageMode('mini');
   if (!replace && state.route) state.history.push(state.route);
@@ -457,19 +463,105 @@ function episodeRow(e, i, opts = {}) {
     h('div', { class: 'act' },
       e.dl_keep && e.dl_state ? h('span', { class: 'keep', title: t('dl.keepBadge'), html: icon('pin', 16) }) : null,
       dlButton(e),
-      h('button', { title: t('ep.more'), onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); epMenu(e, r.right - 200, r.bottom + 4); }, html: icon('more', 18) })));
+      h('button', { title: t('ep.more'), onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); epMenu(e, r.right - 200, r.bottom + 4, opts.menu && opts.menu(e)); }, html: icon('more', 18) })));
+  if (opts.menu) row.oncontextmenu = (ev) => { ev.preventDefault(); epMenu(e, ev.clientX, ev.clientY, opts.menu(e)); };
   return row;
 }
 // List of all episodes of a view (scope) as a virtual list; shows 'empty' if there are none
-function episodeList(scope, { showName = true, empty } = {}) {
+// menu(e) = optional extra entries at the top of the episode menu (e.g. move up/down in a playlist)
+function episodeList(scope, { showName = true, empty, menu } = {}) {
   const src = new PagedSource(scope);
   const wrap = h('div');
   src.init().then(() => {
     if (!src.count) { wrap.append(empty || h('div', { class: 'empty' }, t('e.empty'))); return; }
-    const vl = new VList({ scroller: main, source: src, rowH: 124, render: (e, i) => episodeRow(e, i, { showName }) });
+    const vl = new VList({ scroller: main, source: src, rowH: 124, render: (e, i) => episodeRow(e, i, { showName, menu }) });
     state.lists.push(vl); vl.mount(wrap);
   });
   return wrap;
+}
+
+/* ================= Playlists ================= */
+// Number of episodes and length of a playlist ('12 episodes · 5 hrs 10 min')
+const playlistInfo = (p) => [t('info.epsCount', { n: p.n }), p.secs ? fmtDur(p.secs) : ''].filter(Boolean).join(' · ');
+// Picture of a playlist: the covers of its first four episodes (one cover if there are fewer), otherwise the placeholder with its icon
+function playlistCover(p) {
+  const c = h('div', { class: 'cover pl-cover' + (p.covers.length >= 4 ? ' four' : '') });
+  if (p.covers.length >= 4) p.covers.slice(0, 4).forEach((u) => c.append(coverImg(u)));
+  else if (p.covers.length) c.append(coverImg(p.covers[0]));
+  else c.append(h('span', { class: 'pl-ph', html: icon('playlist', 40) }));
+  return c;
+}
+// Plays a playlist: its episodes become 'Up next' and the first one starts
+async function playPlaylist(p) {
+  const first = await api.playlists.play(p.id);
+  if (!first) { toast(t('pl.empty')); return; }
+  await queueRefresh();
+  playEpisode(first);
+}
+async function renamePlaylist(p) {
+  const name = await askName(t('pl.renameTitle'), p.name, t('pl.save'));
+  if (name && name !== p.name) await api.playlists.rename(p.id, name);
+}
+async function deletePlaylist(p, leave) {
+  if (!(await askConfirm(t('pl.deleteTitle'), t('pl.deleteText', { n: p.name }), t('pl.delete')))) return;
+  await api.playlists.delete(p.id); toast(t('pl.deleted'));
+  if (leave) go({ name: 'playlists' }, { replace: true });
+}
+function playlistMenu(p, x, y) {
+  popup(x, y, [
+    { label: t('pl.play'), icon: 'play', run: () => playPlaylist(p) },
+    { label: t('pl.rename'), icon: 'playlist', run: () => renamePlaylist(p) },
+    '-',
+    { label: t('pl.delete'), icon: 'trash', run: () => deletePlaylist(p, false) },
+  ]);
+}
+// Menu 'Add to playlist': the playlists (a check mark at the ones that contain the episode already is not needed - adding twice is
+// reported) and 'New playlist…', which asks for a name and creates the playlist with this episode
+async function playlistPicker(e, x, y, keep) {
+  const list = await api.playlists.list();
+  popup(x, y, [
+    ...list.map((p) => ({ label: `${p.name} (${p.n})`, icon: 'playlist', run: async () => { toast(t((await api.playlists.add(p.id, e.id)) ? 'pl.added' : 'pl.already', { n: p.name })); } })),
+    ...(list.length ? ['-'] : []),
+    { label: t('pl.new'), icon: 'plus', run: async () => {
+      const name = await askName(t('pl.newTitle'), t('pl.defaultName'), t('pl.create')); if (!name) return;
+      await api.playlists.create(name, [e.id]); toast(t('pl.created', { n: name }));
+    } },
+  ]);
+}
+// Small dialogs: a name (resolves to the trimmed text or null) and a confirmation (true / false); Esc / Cancel = null / false
+function askName(title, value, okLabel) {
+  return new Promise((resolve) => {
+    closeOverlay();
+    const inp = h('input', { class: 'inp', type: 'text', value: value || '', spellcheck: 'false' });
+    let back;
+    const done = (v) => { back.remove(); obs.disconnect(); resolve(v); };
+    const ok = () => { const v = inp.value.trim(); if (v) done(v); };
+    inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') ok(); });
+    back = h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target === back) done(null); } },
+      h('div', { class: 'sheet confirm', role: 'dialog' }, h('h2', null, title), inp,
+        h('div', { class: 'btns end' }, h('button', { class: 'btn sec', onclick: () => done(null) }, t('info.cancel')), h('button', { class: 'btn', onclick: ok }, okLabel))));
+    // (Esc empties the overlay: then this dialog counts as cancelled)
+    const obs = new MutationObserver(() => { if (!back.isConnected) { obs.disconnect(); resolve(null); } });
+    overlay.append(back); obs.observe(overlay, { childList: true });
+    inp.focus(); inp.select();
+  });
+}
+function askConfirm(title, text, okLabel) {
+  return new Promise((resolve) => {
+    closeOverlay();
+    let back;
+    const done = (v) => { obs.disconnect(); back.remove(); resolve(v); };
+    back = h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target === back) done(false); } },
+      h('div', { class: 'sheet confirm', role: 'alertdialog' }, h('h2', null, title), h('div', { class: 'ro' }, text),
+        h('div', { class: 'btns end' }, h('button', { class: 'btn sec', onclick: () => done(false) }, t('info.cancel')), h('button', { class: 'btn', onclick: () => done(true) }, okLabel))));
+    const obs = new MutationObserver(() => { if (!back.isConnected) { obs.disconnect(); resolve(false); } });
+    overlay.append(back); obs.observe(overlay, { childList: true });
+    back.querySelector('.btn:not(.sec)').focus();
+  });
+}
+// Ends the virtual lists inside a part of a view that is drawn again (e.g. 'Up next' in 'Now playing')
+function disposeLists(host) {
+  state.lists = state.lists.filter((l) => { if (l.host && host.contains(l.host)) { l.destroy(); return false; } return true; });
 }
 
 // Context menus and detail windows. Everything appears in the #overlay layer above the UI.
@@ -494,13 +586,16 @@ function popup(x, y, items) {
   m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
   return m;
 }
-// Context menu of an episode (play, queue, save, mark as played, download, go to show, details)
-function epMenu(e, x, y) {
+// Context menu of an episode (play, 'Up next', playlist, save, mark as played, download, go to show, details); extra = entries of the
+// list it is shown in (they come first)
+function epMenu(e, x, y, extra) {
   const q = state.queueIds.has(e.id);
   popup(x, y, [
+    ...(extra && extra.length ? [...extra, '-'] : []),
     { label: t('m.play'), icon: 'play', run: () => playEpisode(e.id) },
     { label: t('m.next'), icon: 'queue', run: () => queueAdd(e.id, true) },
-    { label: q ? t('m.removeQ') : t('m.later'), icon: 'queue', run: () => (q ? queueRemove(e.id) : queueAdd(e.id, false)) },
+    { label: q ? t('m.removeQ') : t('m.addQ'), icon: 'queue', run: () => (q ? queueRemove(e.id) : queueAdd(e.id, false)) },
+    { label: t('m.toPlaylist'), icon: 'playlist', run: () => playlistPicker(e, x, y) },
     '-',
     { label: e.saved ? t('m.unsave') : t('m.save'), icon: 'bookmark', run: async () => { await api.eps.setSaved(e.id, !e.saved); patchEpisode(e.id, { saved: e.saved ? 0 : 1 }); } },
     ...(SET.autoDeleteDl && e.dl_state ? [{ label: e.dl_keep ? t('m.unkeep') : t('m.keep'), icon: 'pin', run: async () => { await api.eps.setKeep(e.id, !e.dl_keep); patchEpisode(e.id, { dl_keep: e.dl_keep ? 0 : 1 }); } }] : []),
@@ -526,6 +621,7 @@ async function openEpisode(id) {
         h('div', { class: 'btns' },
           h('button', { class: 'btn', onclick: () => { closeOverlay(); playEpisode(e.id); } }, ic('play', 16), t('ep.play')),
           h('button', { class: 'btn sec', onclick: () => { queueAdd(e.id, false); } }, ic('queue', 16), t('d.later')),
+          h('button', { class: 'btn sec', onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); playlistPicker(e, r.left, r.bottom + 4, true); } }, ic('playlist', 16), t('d.toPlaylist')),
           h('button', { class: 'btn sec', onclick: () => api.dl.start(e.id) }, ic('download', 16), t('d.dl'))))),
     h('div', { class: 'rich' }, sanitize(e.description)));
   overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
@@ -763,7 +859,7 @@ const emptyLibrary = () => h('div', { class: 'empty' }, ic('shows', 44), h('h3',
 // Heading, explanation and 'Show all' target of the sections of 'Recommendations' (keys as in home.js)
 const HOME_SECS = {
   continue: { title: () => t('v.continue') },
-  queue: { title: () => t('nav.queue'), all: 'queue' },
+  queue: { title: () => t('nav.queue'), all: 'nowplaying' },
   series: { title: () => t('home.series'), sub: () => t('home.seriesSub') },
   favorites: { title: () => t('home.favs'), sub: () => t('home.favsSub') },
   category: { title: (s) => t('home.cat', { c: s.cat }) },
@@ -949,11 +1045,107 @@ const VIEWS = {
       barHost, listHost));
     bar(); draw();
   },
-  // Queue 'Up next'
-  async queue(route) {
+  // 'Now playing': the episode that is playing (cover, date and length, title, podcast, play button, people, description, chapters and
+  // transcript) and below it 'Up next' - the queue, either the playlist it was started from (named) or episodes the user chose; it can be
+  // saved as a playlist, cleared and its entries moved or removed. The search field searches 'Up next'. Without an episode only 'Up next'.
+  async nowplaying(route) {
     const { q, fields } = searchOf(route);
-    const page = h('div', { class: 'page' }, pageHead(t('nav.queue'), searchSub(q), h('button', { class: 'btn sec', onclick: async () => { await api.queue.clear(); } }, t('q.clear'))),
-      episodeList({ kind: 'queue', q, fields }, { empty: q ? noHits(q) : h('div', { class: 'empty' }, ic('queue', 40), h('h3', null, t('q.empty')), t('q.emptySub')) }));
+    const page = h('div', { class: 'page' }, pageHead(t('nav.nowplaying'), searchSub(q)));
+    main.append(page);
+    const e = state.ep ? await api.eps.get(state.ep.id) : null;
+    if (!e) page.append(h('div', { class: 'empty np-none' }, ic('nowplaying', 40), h('h3', null, t('np.nothing')), t('np.nothingSub')));
+    else {
+      const x = await loadExtras(e.id);
+      const playBtn = h('button', { class: 'btn', onclick: () => togglePlay() });
+      const paintPlay = () => playBtn.replaceChildren(ic(media.paused ? 'play' : 'pause', 16), t(media.paused ? 'ep.play' : 'ep.pause'));
+      // (follows play/pause while the view is on screen; afterwards the listeners remove themselves)
+      const onMedia = () => { if (!playBtn.isConnected) { media.removeEventListener('play', onMedia); media.removeEventListener('pause', onMedia); return; } paintPlay(); };
+      paintPlay();
+      media.addEventListener('play', onMedia); media.addEventListener('pause', onMedia);
+      const desc = h('div', { class: 'desc rich np-desc' }, sanitize(e.description));
+      const more = h('button', { class: 'more', onclick: () => { desc.classList.toggle('open'); more.textContent = desc.classList.contains('open') ? t('show.less') : t('show.more'); } }, t('show.more'));
+      page.append(h('div', { class: 'show-head np-head' }, cover(e.image_url || e.show_image),
+        h('div', { style: 'flex:1;min-width:0' },
+          h('div', { class: 'np-meta' }, [fmtDate(e.pub_date), e.duration ? fmtMin(e.duration) : '', e.is_video ? t('d.video') : ''].filter(Boolean).join(' · ')),
+          h('h1', { class: 'np-h1' }, e.title),
+          h('div', { class: 'au' }, h('span', { class: 'lnk', onclick: () => go({ name: 'show', id: e.show_id }) }, e.show_title)),
+          h('div', { class: 'btns' }, playBtn,
+            h('button', { class: 'btn sec', onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); playlistPicker(e, r.left, r.bottom + 4, true); } }, ic('playlist', 16), t('d.toPlaylist')),
+            h('button', { class: 'btn sec', onclick: () => openEpisode(e.id) }, ic('info', 16), t('np.details'))),
+          x && x.people.length ? peopleRow(x.people) : null)),
+        ...(e.description ? [desc, more] : []));
+      // chapters and transcript (loaded when needed, see extras.js)
+      if (x && (x.chapters || x.maybeChapters)) {
+        const host = h('div');
+        page.append(host);
+        loadChapters(e.id).then((chs) => { if (chs.length && host.isConnected) { host.append(h('h2', { class: 'sec' }, t('p.chapters')), h('div', { class: 'np-box' }, chapterList(chs, e.id))); markChapters(); } });
+      }
+      if (x && x.transcript) {
+        const host = h('div', null, h('h2', { class: 'sec' }, t('p.transcript')), h('div', { class: 'np-box np-tr' }, h('div', { class: 'empty sm' }, t('ch.loading'))));
+        page.append(host);
+        loadTranscript(e.id).then((tr) => { if (!host.isConnected) return; host.lastChild.replaceChildren(tr && tr.segments.length ? transcriptView(tr, e.id) : h('div', { class: 'empty sm' }, t('tr.error'))); });
+      }
+    }
+    // 'Up next'
+    const upHost = h('div', { class: 'np-up' });
+    page.append(upHost);
+    const drawUp = async () => {
+      disposeLists(upHost);
+      const [src, ids] = await Promise.all([api.queue.source(), api.queue.ids()]);
+      const saveBtn = !src && ids.length ? h('button', { class: 'btn sec sm', onclick: async () => {
+        const name = await askName(t('np.saveAsTitle'), t('pl.defaultName'), t('pl.save')); if (!name) return;
+        await api.queue.saveAs(name); toast(t('pl.saved', { n: name }));
+      } }, ic('playlist', 14), t('np.saveAs')) : null;
+      upHost.replaceChildren(
+        h('div', { class: 'page-h', style: 'margin-top:26px' }, h('h2', { class: 'sec', style: 'margin:0' }, t('nav.queue')),
+          src ? h('span', { class: 'sub' }, t('np.fromPlaylist'), ' ', h('span', { class: 'lnk', onclick: () => go({ name: 'playlist', id: src.id }) }, '„' + src.name + '“')) : null,
+          h('span', { class: 'grow' }), saveBtn,
+          ids.length ? h('button', { class: 'btn sec sm', onclick: () => api.queue.clear() }, t('q.clear')) : null),
+        episodeList({ kind: 'queue', q, fields }, { empty: q ? noHits(q) : h('div', { class: 'empty sm' }, t('np.upEmpty')),
+          menu: (ep) => [
+            { label: t('m.up'), icon: 'chevron', run: () => api.queue.move(ep.id, 'up') },
+            { label: t('m.down'), icon: 'chevron', run: () => api.queue.move(ep.id, 'down') },
+            { label: t('m.top'), icon: 'chevron', run: () => api.queue.move(ep.id, 'top') },
+          ] }));
+    };
+    state.npRefresh = () => { if (upHost.isConnected) drawUp(); else state.npRefresh = null; };
+    await drawUp();
+  },
+
+  // Playlists: all playlists as tiles (picture of the first covers, name, number of episodes and length); click opens one, right click:
+  // play, rename, delete. 'New playlist' at the top. The search field searches the names.
+  async playlists(route) {
+    const { q } = searchOf(route);
+    let list = await api.playlists.list();
+    if (q) list = list.filter((p) => p.name.toLocaleLowerCase(LOC).includes(q.toLocaleLowerCase(LOC)));
+    const page = h('div', { class: 'page' }, pageHead(t('nav.playlists'), [list.length ? t('pl.countN', { n: list.length }) : '', searchSub(q)].filter(Boolean).join(' · '),
+      h('button', { class: 'btn sec', onclick: async () => { const name = await askName(t('pl.newTitle'), t('pl.defaultName'), t('pl.create')); if (name) { const id = await api.playlists.create(name, []); toast(t('pl.created', { n: name })); go({ name: 'playlist', id }); } } }, ic('plus', 16), t('pl.new'))));
+    main.append(page);
+    if (!list.length) { page.append(q ? noHits(q) : h('div', { class: 'empty' }, ic('playlist', 44), h('h3', null, t('pl.none')), t('pl.noneSub'))); return; }
+    page.append(h('div', { class: 'pl-grid' }, list.map((p) => h('div', { class: 'tile', onclick: () => go({ name: 'playlist', id: p.id }), oncontextmenu: (ev) => { ev.preventDefault(); playlistMenu(p, ev.clientX, ev.clientY); } },
+      playlistCover(p), h('div', { class: 't' }, p.name), h('div', { class: 'a' }, playlistInfo(p))))));
+  },
+  // One playlist: picture, name, number and length, 'Play', 'Rename', 'Delete', and its episodes (move up/down, remove in their menu)
+  async playlist(route) {
+    const { q, fields } = searchOf(route);
+    const p = await api.playlists.get(route.id);
+    if (!p) return VIEWS.playlists({ name: 'playlists' });
+    const page = h('div', { class: 'page' },
+      state.history.length ? h('button', { class: 'back', onclick: back }, ic('chevron', 16), t('show.back')) : null,
+      h('div', { class: 'show-head pl-head' }, playlistCover(p),
+        h('div', { style: 'flex:1;min-width:0' }, h('h1', null, p.name), h('div', { class: 'au' }, playlistInfo(p)),
+          h('div', { class: 'btns' },
+            h('button', { class: 'btn', ...(p.n ? {} : { disabled: '' }), onclick: () => playPlaylist(p) }, ic('play', 16), t('pl.play')),
+            h('button', { class: 'btn sec', onclick: () => renamePlaylist(p) }, t('pl.rename')),
+            h('button', { class: 'btn sec', onclick: () => deletePlaylist(p, true) }, ic('trash', 16), t('pl.delete'))))),
+      h('div', { class: 'page-h', style: 'margin-top:8px' }, h('h2', { class: 'sec', style: 'margin:0' }, t('show.eps', { n: p.n })), q ? h('span', { class: 'sub' }, searchSub(q)) : null),
+      episodeList({ kind: 'playlist', playlistId: p.id, q, fields }, { empty: q ? noHits(q) : h('div', { class: 'empty sm' }, t('pl.empty')),
+        menu: (ep) => [
+          { label: t('m.up'), icon: 'chevron', run: () => api.playlists.move(p.id, ep.id, 'up') },
+          { label: t('m.down'), icon: 'chevron', run: () => api.playlists.move(p.id, ep.id, 'down') },
+          { label: t('m.top'), icon: 'chevron', run: () => api.playlists.move(p.id, ep.id, 'top') },
+          { label: t('m.removePl'), icon: 'trash', run: () => api.playlists.remove(p.id, ep.id) },
+        ] }));
     main.append(page);
   },
 
@@ -1236,6 +1428,7 @@ async function playEpisode(id, { autostart = true, at = null } = {}) {
   // a started video is shown large; one restored at program start (paused) only in the small window, so that it does not cover the view
   setStageMode(e.is_video ? (autostart ? 'big' : 'mini') : 'off');
   refreshExtras(); // chapters / transcript / panel of the new episode
+  if (state.route && state.route.name === 'nowplaying') { const top = main.scrollTop; go(state.route, { replace: true, keepStage: true }).then(() => { main.scrollTop = Math.min(top, main.scrollTop); }); }
   [el.back, el.fwd, el.play].forEach((b) => b.removeAttribute('disabled'));
   if (e.is_video) el.video.removeAttribute('disabled'); else el.video.setAttribute('disabled', '');
   if (autostart) { state.wantPlay = true; media.play().catch((err) => toast(t('play.fail', { e: err.message || err }))); watchStart(false); }
@@ -1430,7 +1623,7 @@ el.sleep.onclick = () => {
   popup(r.left - 80, r.top - 250, [{ label: t('sleep.off'), run: () => setSleep(null) }, ...[5, 15, 30, 45, 60].map((m) => ({ label: t('sleep.min', { n: m }), run: () => setSleep(m) })), { label: t('sleep.end'), run: () => setSleep('end') }]);
 };
 // The 'Up next' button opens the queue
-el.queue.onclick = () => go({ name: 'queue' });
+el.queue.onclick = () => go({ name: 'nowplaying' });
 
 // Media keys/system controls (Media Session API): play, pause, skip
 // (the handlers below make the media keys and the operating system controls work)
@@ -1461,7 +1654,8 @@ window.addEventListener('beforeunload', () => { saveProgress(true); flushListen(
 // Insert an episode at the front (next=true) or the back of the queue
 async function queueAdd(id, next) { await api.queue.add(id, next); state.queueIds.add(id); toast(next ? t('queue.next') : t('queue.added')); }
 // Remove an episode from the queue (silent: without a message)
-async function queueRemove(id, silent) { await api.queue.remove(id); state.queueIds.delete(id); if (!silent) toast(t('queue.removed')); }
+// (silent = the episode starts playing: no change of the user - the queue stays the playlist it was started from)
+async function queueRemove(id, silent) { await api.queue.remove(id, !!silent); state.queueIds.delete(id); if (!silent) toast(t('queue.removed')); }
 
 // Events from the main process: data changes, downloads, update progress
 /* ================= Events from the main process ================= */
@@ -1479,7 +1673,8 @@ api.on('data:changed', () => {
     await Promise.all([loadShows(), queueRefresh()]); updateBadges();
     const r = state.route && state.route.name;
     // reload views that contain lists; do not disturb detail pages and Discover
-    if (['home', 'shows', 'latest', 'saved', 'downloads', 'queue'].includes(r)) { const top = main.scrollTop; await go(state.route, { replace: true }); main.scrollTop = top; }
+    if (['home', 'shows', 'latest', 'saved', 'downloads', 'playlists', 'playlist'].includes(r)) { const top = main.scrollTop; await go(state.route, { replace: true }); main.scrollTop = top; }
+    else if (r === 'nowplaying' && state.npRefresh) state.npRefresh(); // (only 'Up next' - the transcript keeps its place)
     else if (r === 'show') state.lists.forEach((l) => { l.source.ver++; l.source.pages.clear(); l.source.pending.clear(); l.source.init().then(() => l.layout()); });
   }, 300);
 });
@@ -1534,8 +1729,8 @@ function paintChapterName() {
 media.addEventListener('durationchange', paintChapters);
 media.addEventListener('timeupdate', () => {
   const i = chapterAt(state.chapters, media.currentTime);
-  if (i !== chapIdx) { chapIdx = i; paintChapterName(); if (panel.open && panel.epId === (state.ep && state.ep.id)) markPanel(); }
-  if (panel.open && panel.tab === 'transcript' && state.ep && panel.epId === state.ep.id) followTranscript();
+  if (i !== chapIdx) { chapIdx = i; paintChapterName(); markChapters(); }
+  if (liveTranscripts.size) followTranscripts();
 });
 $('#np-chap').onclick = () => { if (state.ep) openPanel('chapters', state.ep.id); };
 el.chap.onclick = () => (panel.open && panel.tab === 'chapters' && state.ep && panel.epId === state.ep.id ? closePanel() : openPanel('chapters'));
@@ -1551,7 +1746,7 @@ const fmtStamp = (sec) => { sec = Math.max(0, Math.floor(sec)); const hh = Math.
 /* ---- Side panel ---- */
 // panel.epId = shown episode, panel.tab = 'chapters' | 'transcript', panel.follow = follows the playing episode
 const panelEl = $('#panel');
-const panel = { open: false, tab: 'chapters', epId: null, follow: true, tr: null, segs: [], trIdx: -1, userScroll: 0, hits: [], hit: -1 };
+const panel = { open: false, tab: 'chapters', epId: null, follow: true };
 function openPanel(tab, epId) {
   const playing = state.ep && state.ep.id;
   panel.open = true; panel.tab = tab; panel.epId = epId || playing; panel.follow = !epId || epId === playing;
@@ -1583,33 +1778,45 @@ async function renderPanel() {
   if (panel.tab === 'chapters') {
     const chs = await loadChapters(id);
     if (!panel.open || panel.epId !== id || panel.tab !== 'chapters') return;
-    body.replaceChildren(chs.length ? h('div', { class: 'ch-list' }, chs.map((c, i) => h('div', { class: 'ch-i', 'data-i': i, onclick: () => playAt(id, c.start) },
-      c.img ? h('span', { class: 'ch-img' }, coverImg(c.img)) : null,
-      h('span', { class: 'ch-t' }, c.title || t('ch.n', { n: i + 1 })),
-      c.url ? h('button', { class: 'icon-btn', title: t('ch.link'), html: icon('link', 14), onclick: (ev) => { ev.stopPropagation(); api.openExternal(c.url); } }) : null,
-      h('span', { class: 'ch-time' }, fmtStamp(c.start))))) : h('div', { class: 'empty sm' }, t('ch.none')));
-    markPanel();
+    body.replaceChildren(chs.length ? chapterList(chs, id) : h('div', { class: 'empty sm' }, t('ch.none')));
+    markChapters();
   } else {
     const tr = await loadTranscript(id);
     if (!panel.open || panel.epId !== id || panel.tab !== 'transcript') return;
     if (!tr || !tr.segments.length) { body.replaceChildren(h('div', { class: 'empty sm' }, t('tr.error'))); return; }
-    renderTranscript(body, tr, id);
+    body.replaceChildren(transcriptView(tr, id));
   }
 }
-// Marks the current chapter in the panel
-function markPanel() {
-  if (!panel.open || panel.tab !== 'chapters') return;
-  const cur = state.ep && panel.epId === state.ep.id ? chapIdx : -1;
-  panelEl.querySelectorAll('.ch-i').forEach((r) => r.classList.toggle('on', Number(r.dataset.i) === cur));
+// List of chapters of an episode (side panel and the view 'Now playing'): a click plays from there; the current one is marked
+// (markChapters - every list of the playing episode)
+function chapterList(chs, id) {
+  return h('div', { class: 'ch-list', 'data-ep': id }, chs.map((c, i) => h('div', { class: 'ch-i', 'data-i': i, onclick: () => playAt(id, c.start) },
+    c.img ? h('span', { class: 'ch-img' }, coverImg(c.img)) : null,
+    h('span', { class: 'ch-t' }, c.title || t('ch.n', { n: i + 1 })),
+    c.url ? h('button', { class: 'icon-btn', title: t('ch.link'), html: icon('link', 14), onclick: (ev) => { ev.stopPropagation(); api.openExternal(c.url); } }) : null,
+    h('span', { class: 'ch-time' }, fmtStamp(c.start)))));
 }
-// Transcript: search field with the number of hits, then the sections (speaker when it changes, time, text)
-function renderTranscript(body, tr, id) {
-  panel.tr = tr; panel.trIdx = -1; panel.hits = []; panel.hit = -1;
+function markChapters() {
+  const id = state.ep && state.ep.id;
+  document.querySelectorAll('.ch-list').forEach((l) => l.querySelectorAll('.ch-i').forEach((r) => r.classList.toggle('on', Number(l.dataset.ep) === id && Number(r.dataset.i) === chapIdx)));
+}
+// Transcript (side panel and the view 'Now playing'): search field with the number of hits, then the sections (speaker when it changes,
+// time, text) in a box of its own. Each transcript keeps its own state; the ones of the playing episode follow the playback (followTranscripts:
+// the current section is marked and scrolled to the middle of the box - only the box scrolls, not the page - unless the user scrolled the
+// transcript in the last 4 seconds).
+const liveTranscripts = new Set();
+function transcriptView(tr, id) {
+  const w = { tr, id, segs: [], idx: -1, userScroll: 0, hits: [], hit: -1 };
   const count = h('span', { class: 'tr-count' });
   const input = h('input', { class: 'inp tr-search', type: 'search', placeholder: t('tr.search'), spellcheck: 'false' });
   const list = h('div', { class: 'tr-list' });
+  // scrolls the box so that the element is in its middle
+  const center = (node, smooth) => {
+    const top = node.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+    list.scrollTo({ top: Math.max(0, top - list.clientHeight / 2 + node.offsetHeight / 2), behavior: smooth ? 'smooth' : 'auto' });
+  };
   let lastSpeaker = null;
-  panel.segs = tr.segments.map((sg, i) => {
+  w.segs = tr.segments.map((sg, i) => {
     const text = h('span', { class: 'tr-x' }, sg.text);
     const row = h('div', { class: 'tr-seg' + (tr.timed ? ' timed' : ''), 'data-i': i, onclick: () => { if (tr.timed) playAt(id, sg.start); } },
       sg.speaker && sg.speaker !== lastSpeaker ? h('div', { class: 'tr-sp' }, sg.speaker) : null,
@@ -1618,53 +1825,63 @@ function renderTranscript(body, tr, id) {
     list.append(row);
     return { row, text, sg };
   });
-  // Search: marks the hits (as text nodes, never as HTML) and counts them; Enter goes to the next hit
+  // Search: marks the hits (as text nodes, never as HTML) and counts them; Enter goes to the next hit, Shift+Enter back
   let st2;
   const search = () => {
     const q = input.value.trim().toLocaleLowerCase(LOC);
-    panel.hits = []; panel.hit = -1;
-    for (const s of panel.segs) {
-      const txt = s.sg.text;
-      if (!q) { s.text.textContent = txt; continue; }
+    w.hits = []; w.hit = -1;
+    for (const sgm of w.segs) {
+      const txt = sgm.sg.text;
+      if (!q) { sgm.text.textContent = txt; continue; }
       const low = txt.toLocaleLowerCase(LOC); let pos = 0, at;
       const parts = [];
       while ((at = low.indexOf(q, pos)) >= 0) { parts.push(txt.slice(pos, at), h('mark', null, txt.slice(at, at + q.length))); pos = at + q.length; }
-      if (parts.length) { parts.push(txt.slice(pos)); s.text.replaceChildren(...parts); panel.hits.push(...s.text.querySelectorAll('mark')); }
-      else s.text.textContent = txt;
+      if (parts.length) { parts.push(txt.slice(pos)); sgm.text.replaceChildren(...parts); w.hits.push(...sgm.text.querySelectorAll('mark')); }
+      else sgm.text.textContent = txt;
     }
-    count.textContent = q ? (panel.hits.length ? t('tr.hits', { n: panel.hits.length }) : t('tr.noHits')) : '';
+    count.textContent = q ? (w.hits.length ? t('tr.hits', { n: w.hits.length }) : t('tr.noHits')) : '';
   };
   input.addEventListener('input', () => { clearTimeout(st2); st2 = setTimeout(search, 150); });
   input.addEventListener('keydown', (ev) => {
     if (ev.key !== 'Enter') return;
-    clearTimeout(st2); if (!panel.hits.length) search();
-    if (!panel.hits.length) return;
-    if (panel.hit >= 0) panel.hits[panel.hit].classList.remove('cur');
-    panel.hit = (panel.hit + (ev.shiftKey ? -1 : 1) + panel.hits.length) % panel.hits.length;
-    const m = panel.hits[panel.hit]; m.classList.add('cur'); m.scrollIntoView({ block: 'center' });
-    panel.userScroll = performance.now();
-    count.textContent = t('tr.hitOf', { i: panel.hit + 1, n: panel.hits.length });
+    clearTimeout(st2); if (!w.hits.length) search();
+    if (!w.hits.length) return;
+    if (w.hit >= 0) w.hits[w.hit].classList.remove('cur');
+    w.hit = (w.hit + (ev.shiftKey ? -1 : 1) + w.hits.length) % w.hits.length;
+    const m = w.hits[w.hit]; m.classList.add('cur'); center(m.closest('.tr-seg'), false);
+    w.userScroll = performance.now();
+    count.textContent = t('tr.hitOf', { i: w.hit + 1, n: w.hits.length });
   });
   // manual scrolling pauses following the playback for 4 seconds
-  for (const ev of ['wheel', 'touchmove', 'keydown']) list.addEventListener(ev, () => { panel.userScroll = performance.now(); }, { passive: true });
-  body.replaceChildren(...[h('div', { class: 'tr-bar' }, input, count), tr.timed ? null : h('div', { class: 'tr-note' }, t('tr.untimed')), list].filter(Boolean));
-  followTranscript(true);
+  for (const ev of ['wheel', 'touchmove', 'keydown']) list.addEventListener(ev, () => { w.userScroll = performance.now(); }, { passive: true });
+  // Marks the section that is playing and keeps it in view
+  w.follow = (jump) => {
+    if (!tr.timed || !w.segs.length) return;
+    const tm = media.currentTime;
+    let i = w.idx;
+    if (i < 0 || i >= w.segs.length || w.segs[i].sg.start > tm || (w.segs[i + 1] && w.segs[i + 1].sg.start <= tm)) {
+      let lo = 0, hi = w.segs.length - 1; i = -1;
+      while (lo <= hi) { const mid = (lo + hi) >> 1; if (w.segs[mid].sg.start <= tm + 0.2) { i = mid; lo = mid + 1; } else hi = mid - 1; }
+    }
+    if (i === w.idx && !jump) return;
+    if (w.idx >= 0 && w.segs[w.idx]) w.segs[w.idx].row.classList.remove('on');
+    w.idx = i;
+    if (i < 0) return;
+    const row = w.segs[i].row; row.classList.add('on');
+    if (performance.now() - w.userScroll > 4000) center(row, !jump);
+  };
+  w.el = h('div', { class: 'tr-wrap' }, ...[h('div', { class: 'tr-bar' }, input, count), tr.timed ? null : h('div', { class: 'tr-note' }, t('tr.untimed')), list].filter(Boolean));
+  liveTranscripts.add(w);
+  // (after it is on screen: jump to the current section)
+  requestAnimationFrame(() => { if (state.ep && state.ep.id === id) w.follow(true); });
+  return w.el;
 }
-// Marks the section that is playing and keeps it in view
-function followTranscript(jump) {
-  const tr = panel.tr; if (!tr || !tr.timed || !panel.segs.length) return;
-  const tm = media.currentTime;
-  let i = panel.trIdx;
-  if (i < 0 || i >= panel.segs.length || panel.segs[i].sg.start > tm || (panel.segs[i + 1] && panel.segs[i + 1].sg.start <= tm)) {
-    let lo = 0, hi = panel.segs.length - 1; i = -1;
-    while (lo <= hi) { const mid = (lo + hi) >> 1; if (panel.segs[mid].sg.start <= tm + 0.2) { i = mid; lo = mid + 1; } else hi = mid - 1; }
+// The transcripts of the playing episode follow the playback (transcripts no longer on screen are forgotten)
+function followTranscripts() {
+  for (const w of liveTranscripts) {
+    if (!w.el.isConnected) { liveTranscripts.delete(w); continue; }
+    if (state.ep && w.id === state.ep.id) w.follow();
   }
-  if (i === panel.trIdx && !jump) return;
-  if (panel.trIdx >= 0 && panel.segs[panel.trIdx]) panel.segs[panel.trIdx].row.classList.remove('on');
-  panel.trIdx = i;
-  if (i < 0) return;
-  const row = panel.segs[i].row; row.classList.add('on');
-  if (performance.now() - panel.userScroll > 4000) row.scrollIntoView({ block: 'center', behavior: jump ? 'auto' : 'smooth' });
 }
 
 /* ---- People ---- */
@@ -1824,8 +2041,8 @@ const passesFilter = (language, cats, filter) => !filter
 // onRetry(progress, isOpen) = optional async function behind the "check again" link next to that section; progress({ done, total }) reports its
 // progress and isOpen() tells whether this dialog is still on screen (the user may close it while the check is running). It returns true if it took over (it opened an updated dialog, or the import was cancelled meanwhile) and false if nothing changed.
 // pick = true (import): the items have { url, title }; a collapsible list shows the podcasts that would be imported, each with its own
-// checkbox (all checked at the start). A podcast excluded by the language/category selection is shown unchecked and dimmed. onGo then gets
-// the addresses of the checked podcasts as a second argument.
+// checkbox (all checked at the start), and below them the filters of languages and categories. A podcast excluded by the language/category
+// selection is shown unchecked and dimmed. onGo then gets the addresses of the checked podcasts as a second argument.
 function openSelectionDialog({ title, hint, summary, failed, onRetry, items, countKey, goLabel, onGo, onCancel, pick }) {
   closeOverlay();
   // Collect the options and how many podcasts belong to each; '' stands for "unknown"
@@ -1881,7 +2098,9 @@ function openSelectionDialog({ title, hint, summary, failed, onRetry, items, cou
     const setAll = (on) => { for (const { it, cb } of pickRows) if (!cb.disabled) { if (on) off.delete(it.url); else off.add(it.url); } update(); };
     return h('details', { class: 'faillist picklist' }, pickHead,
       h('div', { class: 'pick-btns' }, h('button', { class: 'link-btn', onclick: () => setAll(true) }, t('imp.pickAll')), h('button', { class: 'link-btn', onclick: () => setAll(false) }, t('imp.pickNone'))),
-      h('div', { class: 'pick-box' }, pickRows.map((r) => r.row)));
+      h('div', { class: 'pick-box' }, pickRows.map((r) => r.row)),
+      // (with the import the filters of languages and categories sit in this list, below the podcasts)
+      h('div', { class: 'expcols' }, dims.filter((d) => d.opts.length).map(list)));
   })() : null;
   // "All" checked -> select everything, unchecked -> clear everything
   allBox.onchange = () => {
@@ -1889,13 +2108,16 @@ function openSelectionDialog({ title, hint, summary, failed, onRetry, items, cou
     boxes.forEach((cb) => { cb.checked = allBox.checked; });
     update();
   };
-  // One list of checkboxes (languages or categories) with the number of podcasts per entry
-  const list = (d) => h('div', { class: 'explist' }, h('h3', null, d.title),
-    h('div', { class: 'expbox' }, d.opts.map((o) => {
-      const cb = h('input', { type: 'checkbox', checked: '', onchange: (ev) => { if (ev.target.checked) sel[d.key].add(o.v); else sel[d.key].delete(o.v); update(); } });
-      boxes.push(cb);
-      return h('label', { class: 'chk-i' }, cb, `${o.label} (${o.n})`);
-    })));
+  // One list of checkboxes (languages or categories) with the number of podcasts per entry (a declaration: the list of new podcasts above
+  // already uses it)
+  function list(d) {
+    return h('div', { class: 'explist' }, h('h3', null, d.title),
+      h('div', { class: 'expbox' }, d.opts.map((o) => {
+        const cb = h('input', { type: 'checkbox', checked: '', onchange: (ev) => { if (ev.target.checked) sel[d.key].add(o.v); else sel[d.key].delete(o.v); update(); } });
+        boxes.push(cb);
+        return h('label', { class: 'chk-i' }, cb, `${o.label} (${o.n})`);
+      })));
+  }
   // "Check again": loads the podcasts that could not be imported once more; on success the dialog is rebuilt with the new lists and numbers
   const recheck = h('button', { class: 'link-btn', onclick: async () => {
     busy = true; recheck.disabled = true; update();
@@ -1916,7 +2138,7 @@ function openSelectionDialog({ title, hint, summary, failed, onRetry, items, cou
         h('ul', null, failed.map((f) => h('li', { title: f.url }, f.title, f.error ? h('span', { class: 'why' }, ' – ' + errText(f.error)) : null)))),
       onRetry ? recheck : null) : null,
     pickList,
-    h('div', { class: 'expcols' }, dims.filter((d) => d.opts.length).map(list)),
+    pickList ? null : h('div', { class: 'expcols' }, dims.filter((d) => d.opts.length).map(list)),
     count,
     h('div', { class: 'btns end' }, h('button', { class: 'btn sec', onclick: dismiss }, t('info.cancel')), goBtn));
   overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) dismiss(); } }, sheet));
@@ -2020,7 +2242,7 @@ const searchInput = $('#search');
 function syncSearchField() {
   const r = state.route || { name: 'home' };
   if (searchInput.value.trim() !== (r.q || '')) searchInput.value = r.q || '';
-  const area = r.name === 'discover' ? t('search.phDir') : r.name === 'show' ? t('search.phShow') : r.name === 'person' ? t('search.phPerson') : t('nav.' + (VIEWS[r.name] ? r.name : 'home'));
+  const area = r.name === 'discover' ? t('search.phDir') : r.name === 'show' ? t('search.phShow') : r.name === 'person' ? t('search.phPerson') : r.name === 'playlist' ? t('search.phPlaylist') : t('nav.' + (VIEWS[r.name] ? r.name : 'home'));
   searchInput.placeholder = area;
   searchInput.title = t('search.phIn', { v: area });
 }
@@ -2208,7 +2430,8 @@ function updateMenu() {
     view: k('view'), search: k('search'), stats: t('stats.open'), fullscreen: k('fullscreen'),
     playback: k('playback'), playPause: k('playPause'), back: t('p.back', { n: SET.skipBack }), fwd: t('p.fwd', { n: SET.skipFwd }),
     window: k('window'), minimize: k('minimize'), zoom: k('zoom'), front: k('front') };
-  for (const v of ['home', 'discover', 'shows', 'latest', 'queue', 'saved', 'downloads']) labels[v] = t('nav.' + v);
+  for (const v of ['nowplaying', 'home', 'discover', 'shows', 'latest', 'playlists', 'saved', 'downloads']) labels[v] = t('nav.' + v);
+  labels.help = k('help'); labels.helpItem = t('help.item');
   api.setMenu({ labels, discoverOn: viewOn('discover'), homeOn: viewOn('home'), stats: SET.stats !== false });
 }
 // Window 'About Podiverse' (menu on macOS, version line of the settings): the icon in the chosen color, name, version, description
@@ -2228,7 +2451,7 @@ async function openAbout() {
 function menuCommand(c) {
   if (c.startsWith('nav:')) { closeOverlay(); go({ name: c.slice(4) }); return; }
   const run = {
-    settings: openSettings, about: openAbout, addFeed: openAddFeed, import: startImport, export: openExportDialog, refresh: () => api.shows.refresh(null),
+    settings: openSettings, about: openAbout, help: () => openHelp(), addFeed: openAddFeed, import: startImport, export: openExportDialog, refresh: () => api.shows.refresh(null),
     search: () => { searchInput.focus(); searchInput.select(); }, stats: () => openStats('7d'),
     playPause: togglePlay, back: () => seekBy(-SET.skipBack), fwd: () => seekBy(SET.skipFwd),
   }[c];
@@ -2240,6 +2463,7 @@ api.on('menu:cmd', menuCommand);
 // Ctrl+Left/Right skip (not inside text fields, where these keys move the cursor by words)
 if (api.platform !== 'darwin') document.addEventListener('keydown', (e) => {
   if (e.key === 'F5' && !e.ctrlKey && !e.altKey) { e.preventDefault(); menuCommand('refresh'); return; }
+  if (e.key === 'F1') { e.preventDefault(); menuCommand('help'); return; }
   if (!e.ctrlKey || e.altKey || e.metaKey) return;
   const inText = /INPUT|TEXTAREA/.test(document.activeElement.tagName) && !['range', 'checkbox'].includes(document.activeElement.type);
   const views = NAV.filter((n) => n.id && viewOn(n.id)).map((n) => n.id);
@@ -2441,6 +2665,27 @@ async function applySink() {
 if (navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', () => { applySink(); if (outputPaint) outputPaint(); });
 applySink();
 let outputPaint = null;
+// Button of the player: menu with the output devices (the chosen one checked)
+const outBtn = $('#p-output');
+setIcon(outBtn, 'speaker', 20);
+if (typeof media.setSinkId !== 'function') outBtn.classList.add('hidden');
+outBtn.onclick = async () => {
+  const list = await outputDevices();
+  const curId = audioSink ? (list.find((d) => d.deviceId === audioSink.id || (d.label && d.label === audioSink.label)) || {}).deviceId || '' : '';
+  const pick = async (d) => {
+    audioSink = d ? { id: d.deviceId, label: d.label || '' } : null;
+    try { if (audioSink) localStorage.setItem('audioSink', JSON.stringify(audioSink)); else localStorage.removeItem('audioSink'); } catch {}
+    await applySink(); if (outputPaint) outputPaint();
+  };
+  const r = outBtn.getBoundingClientRect();
+  const m = popup(r.left, r.top, [
+    { label: t('set.outputDefault'), icon: curId ? null : 'check', run: () => pick(null) },
+    ...list.map((d) => ({ label: d.label || t('set.outputUnnamed'), icon: d.deviceId === curId ? 'check' : null, run: () => pick(d) })),
+  ]);
+  m.classList.add('out-menu');
+  // (above the button)
+  m.style.top = Math.max(8, r.top - m.getBoundingClientRect().height - 6) + 'px';
+};
 // Row 'Output device' of the settings: system default and the devices found; a chosen device that is not connected stays in the list (marked)
 function outputRow(row) {
   const s = h('select', { class: 'sel', onchange: async (ev) => {
@@ -2624,8 +2869,32 @@ new ResizeObserver(placeTopbar).observe(main);
 window.addEventListener('resize', placeTopbar);
 main.addEventListener('scroll', paintTopbar, { passive: true });
 placeTopbar();
-// The gear at the top right opens the settings
+// The gear at the top right opens the settings, the question mark next to it the help
 $('#btn-settings').onclick = openSettings;
+setIcon('#btn-help', 'help', 20);
+$('#btn-help').onclick = () => openHelp();
+// Help window: the topics of window.HELP (help.js) in the UI language (otherwise English) - a list of topics on the left, the text on the
+// right. Opened by the question mark, the menu 'Help' (macOS) and F1.
+function openHelp(topic = 0) {
+  closeOverlay();
+  const lang = window.HELP && window.HELP[LANG] ? LANG : 'en';
+  const topics = (window.HELP && window.HELP[lang]) || [];
+  const body = h('div', { class: 'help-body' });
+  const nav = h('div', { class: 'help-nav' });
+  const show = (i) => {
+    nav.querySelectorAll('button').forEach((b, k) => b.classList.toggle('on', k === i));
+    const [title, ...paras] = topics[i];
+    body.replaceChildren(h('h3', null, title), ...paras.map((p) => (Array.isArray(p) ? h('ul', null, p.map((li) => h('li', null, li))) : h('p', null, p))));
+    body.scrollTop = 0;
+  };
+  topics.forEach(([title], i) => nav.append(h('button', { onclick: () => show(i) }, title)));
+  const back = h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target === back) closeOverlay(); } },
+    h('div', { class: 'sheet help', role: 'dialog' },
+      h('button', { class: 'icon-btn x', title: t('set.close'), onclick: closeOverlay, html: icon('close', 18) }),
+      h('h2', null, t('help.title')), h('div', { class: 'help-cols' }, nav, body)));
+  overlay.append(back);
+  if (topics.length) show(Math.min(topic, topics.length - 1));
+}
 setIcon('#btn-settings', 'gear', 20);
 
 // Program start: load settings, apply language/color, load data, open the start view (start page, or 'Discover' without subscriptions)

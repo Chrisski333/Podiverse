@@ -124,6 +124,21 @@ CREATE TABLE IF NOT EXISTS queue(
   episode_id INTEGER NOT NULL UNIQUE REFERENCES episodes(id) ON DELETE CASCADE
 );
 
+-- Playlists: name and episodes in their order (ord). An episode is at most once in a playlist.
+CREATE TABLE IF NOT EXISTS playlists(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS playlist_items(
+  playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+  ord INTEGER NOT NULL,
+  PRIMARY KEY(playlist_id, episode_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pl_items ON playlist_items(playlist_id, ord);
+
 -- People of shows and episodes (Podcasting 2.0 <podcast:person>): hosts, guests, ... episode_id NULL = person of the whole show.
 -- name_key = name in lower case without surrounding spaces (the same person in different podcasts is found by it).
 CREATE TABLE IF NOT EXISTS people(
@@ -161,7 +176,7 @@ CREATE TABLE IF NOT EXISTS sync_meta(
   k TEXT PRIMARY KEY,
   v INTEGER NOT NULL DEFAULT 0
 );
-INSERT OR IGNORE INTO sync_meta(k, v) VALUES('queue_ts', 0), ('dirty', 0);
+INSERT OR IGNORE INTO sync_meta(k, v) VALUES('queue_ts', 0), ('dirty', 0), ('queue_playlist', 0);
 `;
 
 // Current time in ms since 1970, in SQL (for the triggers below)
@@ -295,6 +310,8 @@ function scope(sc) {
     // (the queue drives the query - CROSS JOIN fixes the order; otherwise SQLite may scan all episodes and look each one up in the queue,
     // which with a search text took 0.4 s instead of under 1 ms in a library of 300,000 episodes)
     case 'queue': from = 'FROM queue q CROSS JOIN episodes e ON e.id = q.episode_id JOIN shows s ON s.id = e.show_id'; order = 'q.ord'; break;
+    // the episodes of a playlist in their order (sc.playlistId)
+    case 'playlist': from = 'FROM playlist_items pi CROSS JOIN episodes e ON e.id = pi.episode_id JOIN shows s ON s.id = e.show_id'; where.push('pi.playlist_id = ?'); params.push(sc.playlistId); order = 'pi.ord'; break;
     default: where.push('0');
   }
   // Optional filters (used by the 'Downloads' view): sc.showIds = podcasts, sc.langs = languages, sc.cats = categories (any hit counts),

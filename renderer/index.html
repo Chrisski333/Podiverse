@@ -40,7 +40,7 @@
   <aside id="panel"></aside>
   <!-- Bar at the top of the main area (like Apple Podcasts): once the view is scrolled it gets a translucent, blurred background and shows
        the title of the view; the gear on its right opens the settings (the icon is inserted by app.js). Placed by app.js (placeTopbar). -->
-  <header id="topbar"><div id="topbar-title"></div><button id="btn-settings" class="icon-btn" data-title="settings"></button></header>
+  <header id="topbar"><div id="topbar-title"></div><button id="btn-help" class="icon-btn" data-title="help.title"></button><button id="btn-settings" class="icon-btn" data-title="settings"></button></header>
 
   <!-- Video stage for video podcasts (floating; size/full screen/hide in the title bar of the stage) -->
   <div id="stage" class="hidden">
@@ -83,6 +83,8 @@
       <button id="p-sleep" class="icon-btn" data-title="p.sleep"></button>
       <button id="p-video" class="icon-btn" data-title="p.video"></button>
       <button id="p-queue" class="icon-btn" data-title="p.queue"></button>
+      <!-- output device (menu with the devices, see 'Audio output device' in app.js) -->
+      <button id="p-output" class="icon-btn" data-title="set.output"></button>
       <span id="ico-vol"></span>
       <input id="vol" type="range" min="0" max="1" step="0.01" value="1">
     </div>
@@ -95,6 +97,7 @@
 <!-- Translations (must be loaded before app.js), then the program itself -->
 <script src="i18n-a.js"></script>
 <script src="i18n-b.js"></script>
+<script src="help.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
