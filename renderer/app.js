@@ -6,6 +6,13 @@
 // window.podiverse (preload.js) from the main process. Texts are not in the code but in the translation files i18n-a.js / i18n-b.js and
 // are retrieved with t('key').
 'use strict';
+const routeName = () => { try { return state.route.name; } catch { return 'start'; } };
+// Long tasks of the UI (over 200 ms) go into the performance log of the main process (perf-log.json, see perfLog in main.js)
+try {
+  new PerformanceObserver((list) => {
+    for (const en of list.getEntries()) if (en.duration > 200) window.podiverse.perf(routeName(), en.duration).catch(() => {});
+  }).observe({ type: 'longtask', buffered: true });
+} catch { /* not supported */ }
 // Start-up times of the UI (sent to the main process at the end of init, see 'app:startup' in main.js)
 const UI_MARKS = [['ui script', Date.now()]];
 // Interface to the main process (see preload.js)
@@ -251,14 +258,18 @@ class VList {
   // Update at most once per screen refresh (requestAnimationFrame)
   schedule() { if (this.raf) return; this.raf = requestAnimationFrame(() => { this.raf = 0; this.update(); }); }
   // Removes rows that are no longer visible and creates the newly visible ones. fillOnly: only replace placeholders whose data has been loaded in the meantime.
-  update(fillOnly) {
-    if (!this.host.isConnected) return;
+  // Indexes of the first and last entry on screen (with 3 rows reserve above and below) for 'count' entries
+  range(count = this.source.count) {
     const top = this.host.getBoundingClientRect().top - this.scroller.getBoundingClientRect().top;
     const viewH = this.scroller.clientHeight;
-    const rowsTotal = Math.ceil(this.source.count / this.cols);
+    const rowsTotal = Math.ceil(count / this.cols);
     const r0 = Math.max(0, Math.floor(-top / this.rowH) - 3);
     const r1 = Math.min(rowsTotal - 1, Math.ceil((viewH - top) / this.rowH) + 3);
-    const a = r0 * this.cols, b = Math.min(this.source.count - 1, (r1 + 1) * this.cols - 1);
+    return [r0 * this.cols, Math.min(count - 1, (r1 + 1) * this.cols - 1)];
+  }
+  update(fillOnly) {
+    if (!this.host.isConnected) return;
+    const [a, b] = this.range();
     for (const [i, r] of this.rows) {
       if (i < a || i > b) { r.el.remove(); this.rows.delete(i); }
       else if (fillOnly && !r.loaded && this.source.get(i)) { r.el.remove(); this.rows.delete(i); }
@@ -272,9 +283,38 @@ class VList {
       el.style.top = row * this.rowH + 'px';
       if (this.grid) { el.style.left = col * (this.cellW + this.grid.gap) + 'px'; el.style.width = this.cellW + 'px'; el.style.height = this.rowH - this.grid.gap + 'px'; }
       else { el.style.left = '0'; el.style.right = '0'; el.style.height = this.rowH + 'px'; }
-      this.host.append(el);
+      // (in the order of the entries, so that the order in the document - keyboard, screen readers - is the visible one)
+      let ref = null, best = Infinity;
+      for (const [j, r] of this.rows) if (j > i && j < best) { best = j; ref = r.el; }
+      this.host.insertBefore(el, ref);
       this.rows.set(i, { el, loaded: !!item });
     }
+  }
+  // Reloads the data after a change (episode lists): the number and the pages on screen are loaded first, then only the rows whose data
+  // changed are drawn again - the list stays where it is, nothing flickers. Returns the new number (null if a newer reload came in between).
+  async reload() {
+    const src = this.source;
+    if (!src.scope) return src.count;
+    const ver = ++src.ver; src.pending.clear();
+    const count = await api.eps.count(src.scope);
+    if (ver !== src.ver || !this.host.isConnected) return null;
+    const [a, b] = this.range(count);
+    const pages = new Map();
+    if (count && b >= a) {
+      const ps = []; for (let p = (a / PAGE) | 0; p <= ((b / PAGE) | 0); p++) ps.push(p);
+      const res = await Promise.all(ps.map((p) => api.eps.range(src.scope, p * PAGE, PAGE)));
+      if (ver !== src.ver) return null;
+      ps.forEach((p, i) => pages.set(p, res[i]));
+    }
+    const before = new Map([...this.rows.keys()].map((i) => [i, src.get(i)]));
+    src.count = count; src.pages = pages;
+    this.host.style.height = Math.ceil(count / this.cols) * this.rowH + 'px';
+    for (const [i, r] of this.rows) {
+      const it = src.get(i), old = before.get(i);
+      if (!it || !old || JSON.stringify(it) !== JSON.stringify(old)) { r.el.remove(); this.rows.delete(i); }
+    }
+    this.update();
+    return count;
   }
   // Redraws the visible entries for which fn(item) is true (e.g. after the playback state changed)
   redrawWhere(fn) {
@@ -335,6 +375,8 @@ const state = {
   ep: null, queueIds: new Set(),
   dl: new Map(), // id -> {state, received, total}
   lists: [],
+  refreshers: [], // episode lists that update themselves after data changes (see episodeList)
+  viewRefresh: null, // update of the rest of the view after data changes (set by the view; see applyChanges)
   speed: 1, sleep: null,
 };
 // main = main area (views), media = the <video> element that plays audio AND video
@@ -397,6 +439,7 @@ function highlightNav() {
 function disposeView() {
   state.lists.forEach((l) => l.destroy());
   state.lists = [];
+  state.refreshers = []; state.viewRefresh = null;
 }
 // Switches to the view 'route' ({ name, q, ... }): dispose the old view, clear the main area, build the new view.
 // route.q = search text of the view (see the section 'Search'); a route without q shows the view without a search, so navigating to
@@ -448,40 +491,61 @@ function dlButton(e) {
   return b;
 }
 // Snippets of the episode descriptions (episode rows): they are cut off only between words, and a shortened text ends with ' […]'.
-// The text is limited to two lines by CSS; after the layout the number of words that fit is searched (binary search), the result is kept
-// per width. Older snippets that the feed reader cut inside a word (before 2.0.2) lose the broken word.
-const fitCache = new Map(), fitQueue = new Set();
-let fitRaf = 0;
+// The rows show two lines (CSS). How many words fit is computed without the layout of the page: the words are measured with a canvas
+// in the font of the snippets (widths kept in a cache) and wrapped like the browser does - so even fast scrolling through long lists
+// costs no extra layout work. The rows that are created in one frame are fitted together after one reading of the width.
+// Older snippets that the feed reader cut inside a word (before 2.0.2) lose the broken word.
+const FIT_LINES = 2, FIT_TAIL = '[…]';
+const fitCtx = document.createElement('canvas').getContext('2d');
+const fitWidths = new Map(), fitQueue = new Set();
+let fitFont = '', fitRaf = 0;
 function fitSnippet(el, text) {
   let tx = String(text || '');
-  if (tx.length >= 240 && !/\[…\]$/.test(tx)) tx = tx.replace(/\s+\S*$/, '').replace(/[\s,;:–—-]+$/, '') + ' […]';
+  if (tx.length >= 240 && !/\[…\]$/.test(tx)) tx = tx.replace(/\s+\S*$/, '').replace(/[\s,;:–—-]+$/, '') + ' ' + FIT_TAIL;
   el._full = tx; el.textContent = tx;
   if (tx) { fitQueue.add(el); if (!fitRaf) fitRaf = requestAnimationFrame(runFit); }
   return el;
 }
+const wordW = (w) => {
+  let v = fitWidths.get(w);
+  if (v === undefined) { v = fitCtx.measureText(w).width; if (fitWidths.size > 30000) fitWidths.clear(); fitWidths.set(w, v); }
+  return v;
+};
+// Text that fits into 'lines' lines of the width W: the whole text or the first words and ' […]'
+function fitText(full, W) {
+  const words = full.replace(/\s*\[…\]$/, '').split(/\s+/).filter(Boolean);
+  const truncated = words.length && /\[…\]$/.test(full);
+  const sp = wordW(' ');
+  // greedy wrap: line and end position of every word
+  const line = [], end = [];
+  let ln = 0, x = 0;
+  for (let i = 0; i < words.length; i++) {
+    const w = wordW(words[i]);
+    if (x > 0 && x + sp + w > W) { ln++; x = 0; }
+    x = x > 0 ? x + sp + w : w;
+    line.push(ln); end.push(x);
+  }
+  const tailFits = (k) => { // the first k words and the tail fit?
+    if (!k) return false;
+    const l = line[k - 1], e = end[k - 1], tw = wordW(FIT_TAIL);
+    return e + sp + tw <= W ? l < FIT_LINES : l + 1 < FIT_LINES && tw <= W;
+  };
+  if (!words.length || line[words.length - 1] < FIT_LINES) {
+    if (!truncated || tailFits(words.length)) return full;
+  }
+  let k = words.length;
+  while (k > 0 && (line[k - 1] >= FIT_LINES || !tailFits(k))) k--;
+  return k ? words.slice(0, k).join(' ').replace(/[\s,;:–—-]+$/, '') + ' ' + FIT_TAIL : '';
+}
 function runFit() {
   fitRaf = 0;
-  const els = [...fitQueue]; fitQueue.clear();
-  for (const el of els) if (el.isConnected) fitOne(el);
-}
-function fitOne(el) {
-  const full = el._full, w = el.clientWidth;
-  if (!w) return;
-  const key = w + '|' + full, c = fitCache.get(key);
-  if (c !== undefined) { el.textContent = c; return; }
-  el.textContent = full;
-  const over = () => el.scrollHeight > el.clientHeight + 1;
-  let res = full;
-  if (over()) {
-    const words = full.replace(/\s*\[…\]$/, '').split(/\s+/);
-    const txt = (n) => words.slice(0, n).join(' ').replace(/[\s,;:–—-]+$/, '') + ' […]';
-    let lo = 0, hi = words.length - 1;
-    while (lo < hi) { const mid = (lo + hi + 1) >> 1; el.textContent = txt(mid); if (over()) hi = mid - 1; else lo = mid; }
-    res = lo ? txt(lo) : '';
-    el.textContent = res;
-  }
-  if (fitCache.size > 3000) fitCache.clear();
-  fitCache.set(key, res);
+  const els = [...fitQueue].filter((el) => el.isConnected); fitQueue.clear();
+  if (!els.length) return;
+  // read (one layout for all), then compute, then write
+  const font = getComputedStyle(els[0]).font;
+  if (font !== fitFont) { fitFont = font; fitCtx.font = font; fitWidths.clear(); }
+  const ws = els.map((el) => el.clientWidth);
+  els.forEach((el, i) => { if (ws[i] > 0) { const tx = fitText(el._full, ws[i] - 2); if (el.textContent !== tx) el.textContent = tx; } });
 }
 // the width of the rows changes with the window: fit the visible snippets again
 let fitResize = 0;
@@ -491,24 +555,25 @@ window.addEventListener('resize', () => { clearTimeout(fitResize); fitResize = s
 function episodeRow(e, i, opts = {}) {
   if (!e) return h('div', { class: 'ep' }, h('div', { class: 'cover', style: 'width:92px' }), h('div', { class: 'body' }, h('div', { class: 'skel', style: 'width:30%' }), h('div', { class: 'skel', style: 'width:70%' }), h('div', { class: 'skel' })));
   const now = state.ep && state.ep.id === e.id;
+  const play = opts.play || ((x) => playEpisode(x.id));
   const [pi, pl] = playLabel(e);
   const prog = e.position > 5 && e.duration && !e.played ? h('div', { class: 'prog' }, h('i', { style: `width:${Math.min(100, (e.position / e.duration) * 100)}%` })) : null;
   const dls = (state.dl.get(e.id) || {}).state || e.dl_state; // running downloads are labelled in the meta line
   const meta = [fmtDate(e.pub_date), opts.showName ? e.show_title : null, dls === 'queued' ? t('dl.queued') : dls === 'downloading' ? t('dl.running') : null].filter(Boolean).join(' · ');
   const row = h('div', { class: 'ep' + (now ? ' now' : '') + (e.played ? ' played' : ''), 'data-ep': e.id, oncontextmenu: (ev) => { ev.preventDefault(); epMenu(e, ev.clientX, ev.clientY); } },
-    h('div', { style: 'position:relative;flex:none;cursor:pointer', onclick: () => playEpisode(e.id) },
+    h('div', { style: 'position:relative;flex:none;cursor:pointer', onclick: () => play(e) },
       cover(e.image_url || e.show_image), h('div', { class: 'pl', html: icon(now && !media.paused ? 'pause' : 'play', 30) })),
     h('div', { class: 'body' },
       h('div', { class: 'm' }, e.is_video ? '▣ ' : '', meta),
       h('div', { class: 'tt', onclick: () => openEpisode(e.id) }, e.title),
       fitSnippet(h('div', { class: 'sn' }), e.snippet || ''),
       h('div', { class: 'ft' },
-        h('button', { class: 'pill', onclick: () => playEpisode(e.id) }, ic(pi, 14), pl), prog)),
+        h('button', { class: 'pill', onclick: () => play(e) }, ic(pi, 14), pl), prog)),
     h('div', { class: 'act' },
       e.dl_keep && e.dl_state ? h('span', { class: 'keep', title: t('dl.keepBadge'), html: icon('pin', 16) }) : null,
       dlButton(e),
-      h('button', { title: t('ep.more'), onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); epMenu(e, r.right - 200, r.bottom + 4, opts.menu && opts.menu(e)); }, html: icon('more', 18) })));
-  if (opts.menu) row.oncontextmenu = (ev) => { ev.preventDefault(); epMenu(e, ev.clientX, ev.clientY, opts.menu(e)); };
+      h('button', { title: t('ep.more'), onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); epMenu(e, r.right - 200, r.bottom + 4, opts.menu && opts.menu(e), opts.play); }, html: icon('more', 18) })));
+  if (opts.menu || opts.play) row.oncontextmenu = (ev) => { ev.preventDefault(); epMenu(e, ev.clientX, ev.clientY, opts.menu && opts.menu(e), opts.play); };
   if (opts.reorder) dndRow(row, e, i, opts.reorder);
   return row;
 }
@@ -548,15 +613,34 @@ document.addEventListener('dragend', () => { clearDrop(); dragState = null; });
 // List of all episodes of a view (scope) as a virtual list; shows 'empty' if there are none
 // menu(e) = optional extra entries at the top of the episode menu (e.g. move up/down in a playlist)
 // reorder = { key, move(episode id, index) }: rows can be moved by drag and drop (see dndRow)
-function episodeList(scope, { showName = true, empty, menu, reorder } = {}) {
-  const src = new PagedSource(scope);
+// play(episode) = own action of the play buttons (e.g. a playlist: play from this episode on, see playFromPlaylist).
+// After a data change the list is updated in place (wrap._refresh, see refreshLists); it may change between empty and not empty.
+function episodeList(scope, { showName = true, empty, menu, reorder, play } = {}) {
   const wrap = h('div');
-  src.init().then(() => {
-    if (!src.count) { wrap.append(empty || h('div', { class: 'empty' }, t('e.empty'))); return; }
-    const vl = new VList({ scroller: main, source: src, rowH: 124, render: (e, i) => episodeRow(e, i, { showName, menu, reorder }) });
-    state.lists.push(vl); vl.mount(wrap);
-  });
+  let vl = null;
+  const emptyEl = () => empty || h('div', { class: 'empty' }, t('e.empty'));
+  const mount = (src) => {
+    vl = new VList({ scroller: main, source: src, rowH: 124, render: (e, i) => episodeRow(e, i, { showName, menu, reorder, play }) });
+    state.lists.push(vl); wrap.replaceChildren(); vl.mount(wrap);
+  };
+  const src = new PagedSource(scope);
+  src.init().then(() => { if (src.count) mount(src); else wrap.replaceChildren(emptyEl()); });
+  wrap._refresh = async () => {
+    if (vl) {
+      const n = await vl.reload();
+      if (n === 0) { vl.destroy(); state.lists = state.lists.filter((x) => x !== vl); vl = null; wrap.replaceChildren(emptyEl()); }
+    } else {
+      const s2 = await new PagedSource(scope).init();
+      if (s2.count && !vl && wrap.isConnected) mount(s2);
+    }
+  };
+  state.refreshers.push(wrap);
   return wrap;
+}
+// Updates all episode lists on screen after a data change (see episodeList)
+async function refreshLists() {
+  state.refreshers = state.refreshers.filter((w) => w.isConnected);
+  await Promise.all(state.refreshers.map((w) => w._refresh().catch(() => {})));
 }
 
 /* ================= Playlists ================= */
@@ -573,15 +657,25 @@ function playlistCover(p) {
     return c;
   }
   const g = n <= 4 ? 2 : n <= 9 ? 3 : 4;
-  const c = h('div', { class: 'cover pl-cover pl-grid g' + g });
-  for (const u of covers) c.append(h('div', { class: 'pl-c' }, u ? coverImg(u) : null));
-  if (p.more) c.append(h('div', { class: 'pl-c more', html: icon('more', 20) }));
-  return c;
+  // (the grid lies inside the picture with a margin relative to the picture, so it looks the same in every size)
+  const grid = h('div', { class: 'pl-in g' + g });
+  for (const u of covers) grid.append(h('div', { class: 'pl-c' }, u ? coverImg(u) : null));
+  if (p.more) grid.append(h('div', { class: 'pl-c more', html: icon('more', 20) }));
+  return h('div', { class: 'cover pl-cover pl-grid' }, grid);
 }
-// Plays a playlist: its episodes become 'Up next' and the first one starts
+// Plays a playlist: the first episode starts, the others come first in 'Up next' (what was there plays afterwards, see playlists:play)
 async function playPlaylist(p) {
   const first = await api.playlists.play(p.id);
   if (!first) { toast(t('pl.empty')); return; }
+  await queueRefresh();
+  playEpisode(first);
+}
+// Plays an episode in the view of a playlist: the episodes after it in the playlist come first in 'Up next'. The episode that is
+// loaded already just pauses/continues.
+async function playFromPlaylist(pid, id) {
+  if (state.ep && state.ep.id === id) { playEpisode(id); return; }
+  const first = await api.playlists.play(pid, id);
+  if (!first) { playEpisode(id); return; }
   await queueRefresh();
   playEpisode(first);
 }
@@ -675,11 +769,11 @@ function popup(x, y, items) {
 }
 // Context menu of an episode (play, add to / remove from 'Up next', playlist, save, mark as played, download, go to show, details); extra = entries of the
 // list it is shown in (they come first)
-function epMenu(e, x, y, extra) {
+function epMenu(e, x, y, extra, play) {
   const q = state.queueIds.has(e.id);
   popup(x, y, [
     ...(extra && extra.length ? [...extra, '-'] : []),
-    { label: t('m.play'), icon: 'play', run: () => playEpisode(e.id) },
+    { label: t('m.play'), icon: 'play', run: () => (play ? play(e) : playEpisode(e.id)) },
     { label: q ? t('m.removeQ') : t('m.addQ'), icon: 'queue', run: () => (q ? queueRemove(e.id) : queueAdd(e.id, false)) },
     { label: t('m.toPlaylist'), icon: 'playlist', run: () => playlistPicker(e, x, y) },
     '-',
@@ -1057,6 +1151,7 @@ const VIEWS = {
       state.lists.push(vl); vl.mount(gridHost);
     };
     const changed = () => { saveFilter(); bar(); draw(); };
+    state.viewRefresh = (any) => { if (any('shows', 'feeds', 'sync', 'eps')) { const top = main.scrollTop; pruneFilter(); bar(); draw(); main.scrollTop = top; } };
     const bar = () => {
       barHost.replaceChildren();
       const f = state.filter;
@@ -1126,6 +1221,12 @@ const VIEWS = {
       barHost.append(sortSelect(DL_SORT_KEYS, dlSort, (v) => { dlSort = v; try { localStorage.setItem('dlSort', v); } catch {} draw(); }));
     };
     function changed() { saveDlFilter(); bar(); draw(); }
+    // after changes: the number and size in the header (the list updates itself)
+    state.viewRefresh = async (any) => {
+      if (!any('dl', 'eps', 'sync', 'feeds', 'shows')) return;
+      const u2 = await api.dl.usage(), sub = main.querySelector('.page-h .sub');
+      if (sub) sub.textContent = [u2.n ? t('info.epsCount', { n: u2.n }) + ' · ' + fmtBytes(u2.bytes) : '', searchSub(q)].filter(Boolean).join(' · ');
+    };
     main.append(h('div', { class: 'page' },
       pageHead(t('nav.downloads'), [u.n ? t('info.epsCount', { n: u.n }) + ' · ' + fmtBytes(u.bytes) : '', searchSub(q)].filter(Boolean).join(' · '), h('button', { class: 'btn sec', onclick: () => api.dl.openFolder() }, t('dl.folder'))),
       barHost, listHost));
@@ -1172,20 +1273,22 @@ const VIEWS = {
       }
     }
     // 'Up next'
-    const upHost = h('div', { class: 'np-up' });
+    const upHost = h('div', { class: 'np-up' }), upHead = h('div');
     page.append(upHost);
-    const drawUp = async () => {
-      disposeLists(upHost);
+    // head of 'Up next' (source playlist, save, clear) - drawn again after changes; the list below updates itself
+    const drawHead = async () => {
       const [src, ids] = await Promise.all([api.queue.source(), api.queue.ids()]);
       const saveBtn = !src && ids.length ? h('button', { class: 'btn sec sm', onclick: async () => {
         const name = await askName(t('np.saveAsTitle'), t('pl.defaultName'), t('pl.save')); if (!name) return;
         await api.queue.saveAs(name); toast(t('pl.saved', { n: name }));
       } }, ic('playlist', 14), t('np.saveAs')) : null;
-      upHost.replaceChildren(
+      upHead.replaceChildren(
         h('div', { class: 'page-h', style: 'margin-top:26px' }, h('h2', { class: 'sec', style: 'margin:0' }, t('nav.queue')),
           src ? h('span', { class: 'sub' }, t('np.fromPlaylist'), ' ', h('span', { class: 'lnk', onclick: () => go({ name: 'playlist', id: src.id }) }, '„' + src.name + '“')) : null,
           h('span', { class: 'grow' }), saveBtn,
-          ids.length ? h('button', { class: 'btn sec sm', onclick: () => api.queue.clear() }, t('q.clear')) : null),
+          ids.length ? h('button', { class: 'btn sec sm', onclick: () => api.queue.clear() }, t('q.clear')) : null));
+    };
+    upHost.append(upHead,
         episodeList({ kind: 'queue', q, fields }, { empty: q ? noHits(q) : h('div', { class: 'empty sm' }, t('np.upEmpty')),
           // (moving by drag and drop only without a search text - the positions of a filtered list are not the ones of the queue)
           reorder: q ? null : { key: 'queue', move: (id, to) => api.queue.move(id, to) },
@@ -1194,9 +1297,8 @@ const VIEWS = {
             { label: t('m.down'), icon: 'chevron', run: () => api.queue.move(ep.id, 'down') },
             { label: t('m.top'), icon: 'chevron', run: () => api.queue.move(ep.id, 'top') },
           ] }));
-    };
-    state.npRefresh = () => { if (upHost.isConnected) drawUp(); else state.npRefresh = null; };
-    await drawUp();
+    state.viewRefresh = (any) => (any('queue', 'playlists', 'sync') ? drawHead() : null);
+    await drawHead();
   },
 
   // Playlists: all playlists as tiles (picture of the first covers, name, number of episodes and length); click opens one, right click:
@@ -1208,25 +1310,50 @@ const VIEWS = {
     const page = h('div', { class: 'page' }, pageHead(t('nav.playlists'), [list.length ? t('pl.countN', { n: list.length }) : '', searchSub(q)].filter(Boolean).join(' · '),
       h('button', { class: 'btn sec', onclick: async () => { const name = await askName(t('pl.newTitle'), t('pl.defaultName'), t('pl.create')); if (name) { const id = await api.playlists.create(name, []); toast(t('pl.created', { n: name })); go({ name: 'playlist', id }); } } }, ic('plus', 16), t('pl.new'))));
     main.append(page);
-    if (!list.length) { page.append(q ? noHits(q) : h('div', { class: 'empty' }, ic('playlist', 44), h('h3', null, t('pl.none')), t('pl.noneSub'))); return; }
-    page.append(h('div', { class: 'pl-grid' }, list.map((p) => h('div', { class: 'tile', onclick: () => go({ name: 'playlist', id: p.id }), oncontextmenu: (ev) => { ev.preventDefault(); playlistMenu(p, ev.clientX, ev.clientY); } },
-      playlistCover(p), h('div', { class: 't' }, p.name), h('div', { class: 'a' }, playlistInfo(p))))));
+    const body = h('div');
+    page.append(body);
+    const fill = (list) => {
+      if (!list.length) { body.replaceChildren(q ? noHits(q) : h('div', { class: 'empty' }, ic('playlist', 44), h('h3', null, t('pl.none')), t('pl.noneSub'))); return; }
+      body.replaceChildren(h('div', { class: 'pl-grid' }, list.map((p) => h('div', { class: 'tile', onclick: () => go({ name: 'playlist', id: p.id }), oncontextmenu: (ev) => { ev.preventDefault(); playlistMenu(p, ev.clientX, ev.clientY); } },
+        playlistCover(p), h('div', { class: 't' }, p.name), h('div', { class: 'a' }, playlistInfo(p))))));
+    };
+    fill(list);
+    // after changes: the tiles anew, in place (the view keeps its scroll position)
+    state.viewRefresh = async (any) => {
+      if (!any('playlists', 'sync', 'feeds', 'eps')) return;
+      let l2 = await api.playlists.list();
+      if (q) l2 = l2.filter((p) => p.name.toLocaleLowerCase(LOC).includes(q.toLocaleLowerCase(LOC)));
+      const top = main.scrollTop; fill(l2); main.scrollTop = top;
+      const sub = page.querySelector('.page-h .sub'); if (sub) sub.textContent = [l2.length ? t('pl.countN', { n: l2.length }) : '', searchSub(q)].filter(Boolean).join(' · ');
+    };
   },
   // One playlist: picture, name, number and length, 'Play', 'Rename', 'Delete', and its episodes (move up/down, remove in their menu)
   async playlist(route) {
     const { q, fields } = searchOf(route);
-    const p = await api.playlists.get(route.id);
+    let p = await api.playlists.get(route.id);
     if (!p) return VIEWS.playlists({ name: 'playlists' });
+    const coverHost = h('div', { class: 'pl-cover-host' }, playlistCover(p)), title = h('h1', null, p.name), info = h('div', { class: 'au' }, playlistInfo(p));
+    const playBtn = h('button', { class: 'btn', ...(p.n ? {} : { disabled: '' }), onclick: () => playPlaylist(p) }, ic('play', 16), t('pl.play'));
+    const epsHead = h('h2', { class: 'sec', style: 'margin:0' }, t('show.eps', { n: p.n }));
+    // after changes: picture, name, number and length in place (the list of episodes updates itself)
+    state.viewRefresh = async (any) => {
+      if (!any('playlists', 'sync', 'feeds', 'eps')) return;
+      const p2 = await api.playlists.get(p.id);
+      if (!p2) { go({ name: 'playlists' }, { replace: true }); return; }
+      if (JSON.stringify([p2.covers, p2.more]) !== JSON.stringify([p.covers, p.more])) coverHost.replaceChildren(playlistCover(p2));
+      p = p2; title.textContent = p.name; info.textContent = playlistInfo(p); epsHead.textContent = t('show.eps', { n: p.n }); playBtn.disabled = !p.n;
+    };
     const page = h('div', { class: 'page' },
       state.history.length ? h('button', { class: 'back', onclick: back }, ic('chevron', 16), t('show.back')) : null,
-      h('div', { class: 'show-head pl-head' }, playlistCover(p),
-        h('div', { style: 'flex:1;min-width:0' }, h('h1', null, p.name), h('div', { class: 'au' }, playlistInfo(p)),
-          h('div', { class: 'btns' },
-            h('button', { class: 'btn', ...(p.n ? {} : { disabled: '' }), onclick: () => playPlaylist(p) }, ic('play', 16), t('pl.play')),
+      h('div', { class: 'show-head pl-head' }, coverHost,
+        h('div', { style: 'flex:1;min-width:0' }, title, info,
+          h('div', { class: 'btns' }, playBtn,
             h('button', { class: 'btn sec', onclick: () => renamePlaylist(p) }, t('pl.rename')),
             h('button', { class: 'btn sec', onclick: () => deletePlaylist(p, true) }, ic('trash', 16), t('pl.delete'))))),
-      h('div', { class: 'page-h', style: 'margin-top:8px' }, h('h2', { class: 'sec', style: 'margin:0' }, t('show.eps', { n: p.n })), q ? h('span', { class: 'sub' }, searchSub(q)) : null),
+      h('div', { class: 'page-h', style: 'margin-top:8px' }, epsHead, q ? h('span', { class: 'sub' }, searchSub(q)) : null),
       episodeList({ kind: 'playlist', playlistId: p.id, q, fields }, { empty: q ? noHits(q) : h('div', { class: 'empty sm' }, t('pl.empty')),
+        // starting an episode here: the following episodes of the playlist become 'Up next'
+        play: (ep) => playFromPlaylist(p.id, ep.id),
         reorder: q ? null : { key: 'pl' + p.id, move: (id, to) => api.playlists.move(p.id, id, to) },
         menu: (ep) => [
           { label: t('m.up'), icon: 'chevron', run: () => api.playlists.move(p.id, ep.id, 'up') },
@@ -1752,20 +1879,34 @@ function updateBadges() {
   const n = state.shows.length;
   const b = $('#bd-shows'); if (b) b.textContent = n || '';
 }
-// The main process reports data changes in batches. Afterwards reload the data and refresh the view (scroll position is kept);
-// detail pages and 'Discover' are not rebuilt so that input is not lost.
-let changeTimer;
-api.on('data:changed', () => {
+// The main process reports data changes in batches, with what changed (kinds, see dataChanged in main.js). The view is never built
+// anew for that (it would jump and stutter): the episode lists update themselves in place (refreshLists - only changed rows are drawn
+// again, the scroll position stays), the rest of a view is updated by its own function (state.viewRefresh). Only 'Recommendations' is
+// built anew - and only if subscriptions, episodes or feeds changed, not for 'Up next', playlists or downloads.
+let changeTimer, changeKinds = new Set();
+api.on('data:changed', (kinds) => {
+  (Array.isArray(kinds) ? kinds : ['all']).forEach((k) => changeKinds.add(k));
   clearTimeout(changeTimer);
-  changeTimer = setTimeout(async () => {
-    await Promise.all([loadShows(), queueRefresh()]); updateBadges();
-    const r = state.route && state.route.name;
-    // reload views that contain lists; do not disturb detail pages and Discover
-    if (['home', 'shows', 'latest', 'saved', 'downloads', 'playlists', 'playlist'].includes(r)) { const top = main.scrollTop; await go(state.route, { replace: true }); main.scrollTop = top; }
-    else if (r === 'nowplaying' && state.npRefresh) state.npRefresh(); // (only 'Up next' - the transcript keeps its place)
-    else if (r === 'show') state.lists.forEach((l) => { l.source.ver++; l.source.pages.clear(); l.source.pending.clear(); l.source.init().then(() => l.layout()); });
-  }, 300);
+  changeTimer = setTimeout(applyChanges, 300);
 });
+async function applyChanges() {
+  const k = changeKinds; changeKinds = new Set();
+  const any = (...a) => k.has('all') || a.some((x) => k.has(x));
+  await Promise.all([any('shows', 'feeds', 'sync') ? loadShows() : null, queueRefresh()]); updateBadges();
+  const r = state.route && state.route.name;
+  if (r === 'home') {
+    if (any('shows', 'feeds', 'sync', 'eps')) { const top = main.scrollTop; await go(state.route, { replace: true, keepStage: true }); restoreScroll(top); }
+    return;
+  }
+  if (state.viewRefresh) { try { await state.viewRefresh(any); } catch { /* the view was left */ } }
+  await refreshLists();
+}
+// Scrolls back to 'top' once the rebuilt view is high enough (its parts load one after another)
+function restoreScroll(top) {
+  let n = 0;
+  const step = () => { main.scrollTop = top; if (Math.abs(main.scrollTop - top) > 2 && ++n < 90) requestAnimationFrame(step); };
+  step();
+}
 /* ================= Chapters, transcript, people ================= */
 // Chapters and transcripts come from the feed (Podcasting 2.0 / Podlove) or the ID3 tag of MP3 files and are loaded by the main process
 // when needed (see extras.js). The player shows the current chapter after the podcast name and marks the chapters on the progress slider;

@@ -138,6 +138,11 @@ CREATE TABLE IF NOT EXISTS playlist_items(
   PRIMARY KEY(playlist_id, episode_id)
 );
 CREATE INDEX IF NOT EXISTS idx_pl_items ON playlist_items(playlist_id, ord);
+-- Deleted playlists (uid, time of deletion) - so that the synchronisation across devices deletes them on the other devices too
+CREATE TABLE IF NOT EXISTS playlist_gone(
+  uid TEXT PRIMARY KEY,
+  ts INTEGER NOT NULL
+);
 
 -- People of shows and episodes (Podcasting 2.0 <podcast:person>): hosts, guests, ... episode_id NULL = person of the whole show.
 -- name_key = name in lower case without surrounding spaces (the same person in different podcasts is found by it).
@@ -199,7 +204,22 @@ END;`).join('') + ['INSERT', 'DELETE', 'UPDATE'].map((op) => `
 CREATE TRIGGER IF NOT EXISTS sync_queue_${op.toLowerCase()} AFTER ${op} ON queue
 BEGIN
   UPDATE sync_meta SET v = ${NOW_MS} WHERE k IN ('queue_ts', 'dirty');
-END;`).join('');
+END;`).join('') + `
+CREATE TRIGGER IF NOT EXISTS sync_playlists_insert AFTER INSERT ON playlists
+BEGIN
+  UPDATE sync_meta SET v = ${NOW_MS} WHERE k = 'dirty';
+END;
+CREATE TRIGGER IF NOT EXISTS sync_playlists_update AFTER UPDATE ON playlists
+BEGIN
+  UPDATE sync_meta SET v = ${NOW_MS} WHERE k = 'dirty';
+END;
+CREATE TRIGGER IF NOT EXISTS sync_playlists_delete AFTER DELETE ON playlists
+BEGIN
+  INSERT OR REPLACE INTO playlist_gone(uid, ts) SELECT OLD.uid, ${NOW_MS} WHERE OLD.uid IS NOT NULL;
+  UPDATE sync_meta SET v = ${NOW_MS} WHERE k = 'dirty';
+END;`;
+// (playlists: every change of a playlist or its episodes sets its updated_at, which the synchronisation compares; a deleted playlist is
+// noted in playlist_gone)
 
 // Opens (or creates) the database file and sets it up:
 //   WAL journal + synchronous=NORMAL  -> fast writes, still safe on a crash
@@ -240,6 +260,9 @@ function open(file) {
       db.prepare("UPDATE sync_meta SET v = ? WHERE k = 'queue_ts' AND EXISTS (SELECT 1 FROM queue)").run(now);
     });
   }
+  // uid = id of a playlist across devices (2.0.3, see sync.js)
+  addCols('playlists', [['uid', 'TEXT']]);
+  db.exec("UPDATE playlists SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL; CREATE UNIQUE INDEX IF NOT EXISTS idx_pl_uid ON playlists(uid);");
   db.exec(SYNC_TRIGGERS);
   return db;
 }

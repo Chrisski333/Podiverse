@@ -528,7 +528,8 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 .pl-cover.four { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 1px; background: var(--line); }
 .pl-cover > img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .pl-cover::before { display: none; }
-.pl-head .pl-cover { width: 220px; flex: none; }
+.pl-head .pl-cover-host { width: 220px; flex: none; }
+.pl-head .pl-cover { width: 100%; }
 /* menu of the output devices (above the button) */
 .out-menu { min-width: 240px; }
 /* ---- Help window: topics on the left, text on the right ---- */
@@ -554,13 +555,15 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 .ep.drop-after { box-shadow: inset 0 -3px 0 var(--fill); }
 
 /* Playlist picture with several podcasts: their covers as small rounded tiles, like the apps in a folder on Android */
-.pl-cover.pl-grid { display: grid; gap: 5%; padding: 8%; background: color-mix(in srgb, var(--fill) 16%, var(--bg)); place-items: stretch; }
-.pl-cover.g2 { grid-template-columns: repeat(2, 1fr); grid-template-rows: repeat(2, 1fr); }
-.pl-cover.g3 { grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); }
-.pl-cover.g4 { grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(4, 1fr); gap: 4%; padding: 7%; }
+.pl-cover.pl-grid { display: block; background: color-mix(in srgb, var(--fill) 16%, var(--bg)); }
+/* (inset in % of the picture itself - a padding in % would refer to the width of the surrounding element, e.g. the page) */
+.pl-in { position: absolute; inset: 8%; display: grid; gap: 5%; }
+.pl-in.g2 { grid-template-columns: repeat(2, 1fr); grid-template-rows: repeat(2, 1fr); }
+.pl-in.g3 { grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); }
+.pl-in.g4 { grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(4, 1fr); gap: 4%; inset: 7%; }
 .pl-c { border-radius: 18%; overflow: hidden; background: var(--line); min-width: 0; min-height: 0; box-shadow: 0 1px 2px rgba(0,0,0,.18); }
 .pl-c img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.pl-c.more { display: grid; place-items: center; background: var(--bg); color: var(--fg2); }
+.pl-c.more { display: grid; place-items: center; background: var(--fill); color: #fff; } /* (in the color of the buttons) */
 .pl-c.more svg { width: 60%; height: auto; }
 /* Download rules in the settings */
 .set-h { font-size: 14px; margin: 18px 0 2px; }

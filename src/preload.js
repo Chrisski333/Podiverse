@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('podiverse', {
   artDone: inv('art:done'),
   showWindow: inv('app:show'),
   startupTimes: inv('app:startup'),
+  perf: inv('app:perf'),
   settings: { get: inv('settings:get'), set: inv('settings:set'), pickDir: inv('settings:pickDir') },
   gpodder: { set: inv('gp:set'), now: inv('gp:now'), status: inv('gp:status') },
   sync: { candidates: inv('sync:candidates'), choose: inv('sync:choose'), off: inv('sync:off'), now: inv('sync:now'), status: inv('sync:status'), settings: inv('sync:settings') },

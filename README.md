@@ -34,7 +34,7 @@ npm run icon         # regenerate build/icon.png
 
 All three platforms can also be built on GitHub: the workflow `.github/workflows/build.yml` (Actions tab -> "Build" -> "Run workflow",
 or push a tag such as `v1.5.1`, or push to a `main-*` branch with `[build]` in the commit message) builds macOS (Apple silicon + Intel),
-Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v2.0.2`; building a version again
+Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v2.0.3`; building a version again
 replaces its files). Releases do not use the storage for Actions artifacts. The newest release is kept; older ones are deleted 7 days
 after a newer one appeared, at most 10 are kept (also daily, once the workflow is on the default branch).
 
@@ -85,7 +85,9 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   a folder on Android - up to 16, with more than 16 the first 15 and "…"; number of episodes, length; right click: play, rename,
   delete) and one view per playlist (play, rename, delete with confirmation, episodes moved by drag and drop or up/down/to the top and removed
   through their menu). Episodes are added through their menu or the details ("Add to playlist…": an existing playlist or a new one with the episode).
-  Playing a playlist turns it into Up Next. Tables `playlists` / `playlist_items`; not synchronised between devices.
+  Playing a playlist puts its other episodes at the top of Up Next (what was there follows); starting an episode in the view of a playlist
+  puts the episodes after it at the top of Up Next. Tables `playlists` (`uid` across devices) / `playlist_items`; synchronised across
+  devices (newest version of a playlist wins, deletions in `playlist_gone`).
 - **Help**: question mark next to the gear, macOS menu "Help" (Cmd+?) and F1 - topics on the left, text on the right, in all languages
   of the UI (`renderer/help.js`).
 - **Library**: shows, latest episodes, playlists, saved, downloaded. "Latest episodes" shows the episodes published within the period chosen in the
@@ -151,7 +153,7 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   on all devices - choose the same folder on every device. iCloud Drive, OneDrive, Dropbox, Google Drive and Nextcloud, ownCloud and
   services based on them (e.g. sciebo) are offered directly when they are found (their folders, configuration files of their desktop
   clients and ~/Library/CloudStorage on macOS are looked at); any other folder works too (e.g. Syncthing). Synchronised: subscriptions,
-  playback position, played, saved, "Up next" and the per-podcast settings (download automatically, notifications); with the option
+  playback position, played, saved, "Up next", playlists and the per-podcast settings (download automatically, notifications); with the option
   "Sync settings" also the program settings (language, appearance, skip distances, updates, notifications, ...) - not the ones that
   belong to a device (download folder, parallel downloads, sync folder). Downloads stay on each device. Every device writes only its own file (`Podiverse Sync/<device id>.json.gz`) and reads the others; per value the newest change
   wins (time stamps set by database triggers). Podcasts subscribed elsewhere are loaded, episodes not known yet are fetched by updating
@@ -190,8 +192,11 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   240 characters, the rows fit them to two lines, `fitSnippet` in `renderer/app.js`).
 - Episodes are loaded **page by page** from SQLite (indexes, `LIMIT/OFFSET`), never completely.
 - The **clean-up at the start** (leftover partial downloads, old chapter/transcript files, unused preview shows) runs in its own
-  process (`src/cleaner.js`, Electron utility process) in parallel to the opening of the window; the start times, including the end of
-  the clean-up, are written to `startup-times.json`.
+  process (`src/cleaner.js`, Electron utility process) 5 seconds after the first view is on screen; the update at startup begins 2
+  seconds after it. The start times, including the end of the clean-up, are written to `startup-times.json`; slow requests, times the
+  main process was blocked and long tasks of the UI to `perf-log.json` (both in the data folder).
+- After **data changes** the views are not built anew: episode lists update in place (only changed rows, scroll position kept), the
+  rest of a view through its own function; the main process names what changed (`dataChanged(kind)`).
 - Updating and subscribing run in a separate **update process** (`src/updater.js`, an Electron utility process next to the main
   process, with its own database connection): downloading, reading and writing feeds never block the program.
 - Feeds are parsed in a **worker thread** (main process) or in the update process, with 6 parallel requests and `If-None-Match`/`If-Modified-Since`; writes happen in one transaction.

@@ -1,6 +1,6 @@
 'use strict';
-// Clean-up process: an Electron utility process that main.js starts together with the program (right after the window was created).
-// It does the clean-up work of the start in parallel, so that it can neither delay the opening of the window nor make the UI stutter:
+// Clean-up process: an Electron utility process that main.js starts a few seconds after the first view is on screen. It does the
+// clean-up work of the start in its own process, so that it can neither delay the opening of the window nor make the UI stutter:
 //   - leftover partial downloads (.part files in the download folders and their podcast sub folders) - only files older than the start of
 //     the program, so that downloads that began in the meantime are never touched
 //   - chapter and transcript files of the cache that are older than its time limit (see extras.js)
@@ -42,9 +42,17 @@ async function run(m) {
   try {
     db.exec('PRAGMA busy_timeout=10000');
     Extras.create({ db: () => db }).cleanup();
-    shows = Number(db.prepare(`DELETE FROM shows WHERE subscribed=0 AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.show_id=shows.id AND
+    // (first the candidates are read - reading never blocks the other processes -, then they are deleted in small transactions with a
+    // pause in between, so that the main process and the update process never wait long for the database)
+    const ids = db.prepare(`SELECT id FROM shows WHERE subscribed=0 AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.show_id=shows.id AND
        (e.saved=1 OR e.dl_state IS NOT NULL OR e.position>0 OR e.played=1 OR e.id IN (SELECT episode_id FROM queue) OR e.id IN (SELECT episode_id FROM playlist_items)))
-       AND last_refresh < ? AND (sub_ts = 0 OR ? = 0)`).run(Date.now() - 3600e3, m.syncOn ? 1 : 0).changes);
+       AND last_refresh < ? AND (sub_ts = 0 OR ? = 0)`).all(Date.now() - 3600e3, m.syncOn ? 1 : 0).map((r) => r.id);
+    const del = db.prepare('DELETE FROM shows WHERE id=? AND subscribed=0');
+    for (let i = 0; i < ids.length; i += 5) {
+      db.exec('BEGIN');
+      try { for (const id of ids.slice(i, i + 5)) shows += Number(del.run(id).changes); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
+      await new Promise((r) => setTimeout(r, 30));
+    }
   } finally { db.close(); }
   return { done: true, ms: Date.now() - t0, parts, shows };
 }

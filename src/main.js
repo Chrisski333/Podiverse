@@ -46,8 +46,28 @@ if (process.platform === 'win32') app.setAppUserModelId('app.podiverse.desktop')
 // Start-up times (ms since the main process began): written to startup-times.json in the data folder after the start, so that a slow
 // start can be analysed (also the marks of the UI, see 'app:startup' in app.js)
 const T0 = Date.now(), startMarks = [];
-const mark = (name) => startMarks.push([name, Date.now() - T0]);
+const mark = (name) => { startMarks.push([name, Date.now() - T0]); lastAct = name; };
+// Performance log (perf-log.json in the data folder, the last 150 entries): IPC requests that took longer than 150 ms ('ipc'), times
+// the main process was blocked for more than 250 ms ('main'), long tasks of the UI over 200 ms ('ui', reported by app.js with the view)
+// - to find out what makes the program stutter on a given computer
+const perfEntries = [];
+let perfTimer = null;
+function perfLog(kind, what, ms) {
+  perfEntries.push({ at: new Date().toISOString(), kind, what: String(what).slice(0, 80), ms: Math.round(ms), since: Date.now() - T0 });
+  if (perfEntries.length > 150) perfEntries.shift();
+  clearTimeout(perfTimer);
+  perfTimer = setTimeout(() => { try { fs.writeFileSync(path.join(app.getPath('userData'), 'perf-log.json'), JSON.stringify({ version: app.getVersion(), platform: process.platform + ' ' + os.release(), entries: perfEntries }, null, 1)); } catch { /* not writable */ } }, 2000);
+}
+// (lastAct = the last thing the main process started - IPC request, start step, protocol request -, named with a block)
+let lagLast = performance.now(), lastAct = 'start';
+{ const h0 = ipcMain.handle.bind(ipcMain); ipcMain.handle = (ch, fn) => h0(ch, (e, ...a) => { lastAct = ch; return fn(e, ...a); }); }
+setInterval(() => { const now = performance.now(), lag = now - lagLast - 100; lagLast = now; if (lag > 250) perfLog('main', 'blocked after ' + lastAct, lag); }, 100).unref();
 let startUi = null; // marks of the UI
+// Runs fn once the UI has shown its first view (or after 15 seconds)
+const uiReady = [];
+function afterUi(fn) { if (startUi) fn(); else uiReady.push(fn); }
+function uiIsReady() { while (uiReady.length) { try { uiReady.shift()(); } catch (e) { console.warn(e); } } }
+setTimeout(() => { if (!startUi) { startUi = startUi || {}; uiIsReady(); } }, 15000);
 function writeStartupTimes() {
   const out = { version: app.getVersion(), platform: process.platform + ' ' + os.release(), arch: process.arch, at: new Date(T0).toISOString(), main: Object.fromEntries(startMarks), ui: startUi || {} };
   try { fs.writeFileSync(path.join(app.getPath('userData'), 'startup-times.json'), JSON.stringify(out, null, 2)); } catch { /* not writable */ }
@@ -216,12 +236,15 @@ function limiter(max) {
 }
 // Sends an event to the UI (if the window still exists)
 const send = (ch, data) => { if (win && !win.isDestroyed()) win.webContents.send(ch, data); };
-let changedTimer = null;
-// Tells the UI that data has changed. Several notifications within 250 ms are merged into one so that
-// mass changes (feed update, OPML import) do not make the UI rebuild constantly.
-function dataChanged() {
+let changedTimer = null, changedKinds = new Set();
+// Tells the UI that data has changed. Several notifications within 250 ms are merged into one so that mass changes (feed update, OPML
+// import) do not make the UI rebuild constantly. kind = what changed, so that the UI updates only what is affected: 'queue' (Up next),
+// 'playlists', 'eps' (played/saved/kept), 'dl' (downloads), 'shows' (subscriptions, podcast information), 'feeds' (updates, import),
+// 'sync' (values of other devices), 'all'
+function dataChanged(kind = 'all') {
+  changedKinds.add(kind);
   clearTimeout(changedTimer);
-  changedTimer = setTimeout(() => send('data:changed'), 250);
+  changedTimer = setTimeout(() => { const k = [...changedKinds]; changedKinds = new Set(); send('data:changed', k); }, 250);
 }
 // SHA-1 hash as hex text (only used to build unique file names in the cover cache, not for security)
 const sha1 = (s) => crypto.createHash('sha1').update(s).digest('hex');
@@ -524,7 +547,7 @@ function syncConfigure() {
 // 'delete after playing'); the UI updates the position of the loaded episode (see 'sync:applied' in app.js)
 function syncApplied(m) {
   for (const id of m.played || []) autoDeleteAfterPlay(id);
-  dataChanged();
+  dataChanged('sync');
   send('sync:applied', { eps: m.eps || [] });
 }
 // Folders of the sync services found on this computer, offered as quick choices in the settings: [{ kind, path, label }]. Looked for:
@@ -620,7 +643,7 @@ const cleanName = (name) => String(name || '').trim().slice(0, 200) || 'Playlist
 function createPlaylist(name, ids) {
   const now = Date.now();
   return DB.tx(db, () => {
-    const id = Number(run('INSERT INTO playlists(name, created_at, updated_at) VALUES(?, ?, ?)', cleanName(name), now, now).lastInsertRowid);
+    const id = Number(run('INSERT INTO playlists(name, created_at, updated_at, uid) VALUES(?, ?, ?, ?)', cleanName(name), now, now, crypto.randomBytes(16).toString('hex')).lastInsertRowid);
     const ins = db.prepare('INSERT OR IGNORE INTO playlist_items(playlist_id, episode_id, ord) VALUES(?, ?, ?)');
     ids.forEach((e, i) => ins.run(id, Number(e), i + 1));
     return id;
@@ -683,7 +706,7 @@ async function doRefreshAll(force, { startup = false } = {}) {
   refreshing = false;
   flushNewEpisodes();
   send('refresh:state', { running: false, done: ids.length, total: ids.length });
-  dataChanged();
+  dataChanged('feeds');
 }
 
 // Cover images are downloaded once, resized to at most 480 px width and stored as JPEG in the data folder -
@@ -813,7 +836,7 @@ const dl = {
     this.active.set(id, st);
     db.prepare("UPDATE episodes SET dl_state='queued' WHERE id=?").run(id);
     send('dl:state', { id, state: 'queued' });
-    dataChanged(); // lets the Downloads view (which lists running downloads too) pick the new entry up
+    dataChanged('dl'); // lets the Downloads view (which lists running downloads too) pick the new entry up
     this.limit(() => this.run(id, ep.audio_url, st, ep.show_title)).catch(() => {});
     showDlProgress(); keepAwake();
   },
@@ -865,7 +888,7 @@ const dl = {
     showDlProgress(); keepAwake();
     if (result !== 'done') db.prepare('UPDATE episodes SET dl_state=NULL WHERE id=?').run(id);
     send('dl:state', { id, state: result === 'done' ? 'done' : result === 'error' ? 'error' : null, error });
-    dataChanged();
+    dataChanged('dl');
   },
   // Cancel a running/waiting download
   cancel(id) { const a = this.active.get(id); if (a) a.ac.abort(); },
@@ -875,7 +898,7 @@ const dl = {
     if (ep && ep.dl_path) fs.promises.unlink(ep.dl_path).then(() => removeIfEmpty(path.dirname(ep.dl_path))).catch(() => {});
     db.prepare('UPDATE episodes SET dl_state=NULL, dl_path=NULL, dl_size=NULL, dl_at=NULL, dl_keep=0 WHERE id=?').run(id);
     send('dl:state', { id, state: null });
-    dataChanged();
+    dataChanged('dl');
   },
 };
 
@@ -1238,7 +1261,11 @@ function buildMacMenu(update) {
 // IPC: answers to requests from the UI (ipcMain.handle). Each function corresponds to an entry in preload.js.
 /* ---------- IPC ---------- */
 // Registers a request handler. If the database is already closed (e.g. while quitting), null is returned instead of an error.
-const handle = (ch, fn) => ipcMain.handle(ch, async (_e, ...a) => (db ? fn(...a) : null));
+const handle = (ch, fn) => ipcMain.handle(ch, async (_e, ...a) => {
+  if (!db) return null;
+  const t0 = performance.now(); lastAct = ch;
+  try { return await fn(...a); } finally { const ms = performance.now() - t0; if (ms > 150) perfLog('ipc', ch, ms); }
+});
 // Shorthands for database queries: get = one row, all = all rows, run = execute (INSERT/UPDATE/DELETE)
 const get = (sql, ...p) => db.prepare(sql).get(...p);
 const all = (sql, ...p) => db.prepare(sql).all(...p);
@@ -1389,7 +1416,7 @@ function registerIpc() {
   // Subscribes by feed URL; reports duplicate=true if the podcast is already subscribed (then nothing is added)
   handle('shows:subscribe', async (feedUrl) => {
     const r = await loadFeed(feedUrl, { subscribe: true });
-    if (!r.duplicate) dataChanged();
+    if (!r.duplicate) dataChanged('shows');
     return { showId: r.showId, duplicate: !!r.duplicate, title: r.title || null };
   });
   // Subscribes an already loaded preview show ('Subscribe' button); also checks for duplicates
@@ -1399,16 +1426,16 @@ function registerIpc() {
     if (s.subscribed) return { duplicate: true, showId: s.id, title: s.title };
     const d = findSubscribedByName(s.title, s.author, s.id);
     if (d) return { duplicate: true, showId: d.id, title: d.title };
-    run('UPDATE shows SET subscribed=1, added_at=? WHERE id=?', Date.now(), id); dataChanged();
+    run('UPDATE shows SET subscribed=1, added_at=? WHERE id=?', Date.now(), id); dataChanged('shows');
     return { duplicate: false, showId: id };
   });
   // Unsubscribes from a show (episodes with a playback position are kept); auto-download is switched off
-  handle('shows:unsubscribe', (id) => { run('UPDATE shows SET subscribed=0, auto_download=0 WHERE id=?', id); dataChanged(); });
+  handle('shows:unsubscribe', (id) => { run('UPDATE shows SET subscribed=0, auto_download=0 WHERE id=?', id); dataChanged('shows'); });
   // Switches 'Download new episodes automatically' on/off for a show
   handle('shows:setAuto', (id, on) => { run('UPDATE shows SET auto_download=? WHERE id=?', on ? 1 : 0, id); });
   // Updates a single show (id) or all of them (id = null) without a conditional request
   // (a single show is always tried, also if it is permanently unreachable - that is the 'Try again' of the info window)
-  handle('shows:refresh', async (id) => { if (id) { try { await refreshShow(id, true); } finally { dataChanged(); } } else await refreshAll(true); });
+  handle('shows:refresh', async (id) => { if (id) { try { await refreshShow(id, true); } finally { dataChanged('feeds'); } } else await refreshAll(true); });
   // Id of the newest episode of a show (for the context menu 'Play/Download latest episode')
   handle('shows:latestEp', (id) => { const r = get('SELECT id FROM episodes WHERE show_id=? ORDER BY pub_date DESC, id DESC LIMIT 1', id); return r ? r.id : null; });
   // All details for the podcast info window, including episode count, unplayed episodes, date of the newest episode and whether manual changes exist
@@ -1421,7 +1448,7 @@ function registerIpc() {
       subscribed: s.subscribed, notify: s.notify, dl_keep_n: s.dl_keep_n ?? null, fail_count: s.fail_count, first_fail: s.first_fail, last_error: s.last_error || '', dead: isDead(s) };
   });
   // Discard manual changes: reload the feed and take over its values (if that fails, nothing is changed)
-  handle('shows:resetInfo', async (id) => { const r = await updaterCall('reset', { show: id }); dataChanged(); return r; });
+  handle('shows:resetInfo', async (id) => { const r = await updaterCall('reset', { show: id }); dataChanged('shows'); return r; });
   // Saves information edited by the user (name, publisher, description, copyright, language, categories, auto-download).
   // Deviations from the feed are marked in user_edits so that later feed updates do not overwrite them.
   // Clearing a field gives the value back to the feed.
@@ -1447,7 +1474,7 @@ function registerIpc() {
     set.user_edits = JSON.stringify(ed);
     const cols = Object.keys(set);
     run(`UPDATE shows SET ${cols.map((c) => c + '=?').join(', ')} WHERE id=?`, ...cols.map((c) => set[c]), id);
-    dataChanged();
+    dataChanged('shows');
     return true;
   });
 
@@ -1488,7 +1515,7 @@ function registerIpc() {
   handle('shows:markAllPlayed', (id) => {
     run('UPDATE episodes SET played=1, position=0 WHERE show_id=?', id);
     all("SELECT id FROM episodes WHERE show_id=? AND dl_state='done'", id).forEach((r) => autoDeleteAfterPlay(r.id));
-    dataChanged();
+    dataChanged('eps');
   });
 
   // Podcast search in the directories (see dirSearch). opts = { country ('all' = all countries), fields }
@@ -1554,11 +1581,11 @@ function registerIpc() {
   });
   // Manually mark an episode as played/unplayed
   // (marking an episode as played also deletes its download if the setting 'delete after playing' is on and it is not marked to be kept)
-  handle('eps:setPlayed', (id, on) => { run('UPDATE episodes SET played=?, position=0 WHERE id=?', on ? 1 : 0, id); if (on) autoDeleteAfterPlay(id); dataChanged(); });
+  handle('eps:setPlayed', (id, on) => { run('UPDATE episodes SET played=?, position=0 WHERE id=?', on ? 1 : 0, id); if (on) autoDeleteAfterPlay(id); dataChanged('eps'); });
   // Mark a download to be kept permanently (never deleted automatically) or remove the mark
-  handle('eps:setKeep', (id, on) => { run('UPDATE episodes SET dl_keep=? WHERE id=?', on ? 1 : 0, id); dataChanged(); });
+  handle('eps:setKeep', (id, on) => { run('UPDATE episodes SET dl_keep=? WHERE id=?', on ? 1 : 0, id); dataChanged('eps'); });
   // Save / unsave an episode
-  handle('eps:setSaved', (id, on) => { run('UPDATE episodes SET saved=?, saved_at=? WHERE id=?', on ? 1 : 0, on ? Date.now() : null, id); dataChanged(); });
+  handle('eps:setSaved', (id, on) => { run('UPDATE episodes SET saved=?, saved_at=? WHERE id=?', on ? 1 : 0, on ? Date.now() : null, id); dataChanged('eps'); });
 
   // Queue ('Up next'): ids, add (front or back), remove, clear and take the next episode.
   // The order is stored in the column 'ord'; inserting at the front = smallest value minus 1.
@@ -1568,12 +1595,12 @@ function registerIpc() {
   handle('queue:ids', () => all('SELECT episode_id FROM queue ORDER BY ord').map((r) => r.episode_id));
   handle('queue:add', (id, next) => {
     const o = get(`SELECT ${next ? 'COALESCE(MIN(ord),1)-1' : 'COALESCE(MAX(ord),0)+1'} AS o FROM queue`).o;
-    run('INSERT OR REPLACE INTO queue(ord, episode_id) VALUES(?,?)', o, id); queueOwn(); dataChanged();
+    run('INSERT OR REPLACE INTO queue(ord, episode_id) VALUES(?,?)', o, id); queueOwn(); dataChanged('queue');
   });
-  handle('queue:remove', (id, auto) => { run('DELETE FROM queue WHERE episode_id=?', id); if (!auto) queueOwn(); dataChanged(); });
-  handle('queue:clear', () => { run('DELETE FROM queue'); queueOwn(); dataChanged(); });
+  handle('queue:remove', (id, auto) => { run('DELETE FROM queue WHERE episode_id=?', id); if (!auto) queueOwn(); dataChanged('queue'); });
+  handle('queue:clear', () => { run('DELETE FROM queue'); queueOwn(); dataChanged('queue'); });
   // Moves an episode of the queue: to = 'up' | 'down' | 'top' | 'bottom'
-  handle('queue:move', (id, to) => { if (moveIn('queue', 'ord', 'episode_id', id, to, null)) { queueOwn(); dataChanged(); } });
+  handle('queue:move', (id, to) => { if (moveIn('queue', 'ord', 'episode_id', id, to, null)) { queueOwn(); dataChanged('queue'); } });
   // The playlist the queue was started from (playlists:play), as long as it was not changed - null if the queue is an own list
   handle('queue:source', () => {
     const pid = (get("SELECT v FROM sync_meta WHERE k='queue_playlist'") || {}).v || 0;
@@ -1585,7 +1612,7 @@ function registerIpc() {
   handle('queue:saveAs', (name) => {
     const ids = all('SELECT episode_id FROM queue ORDER BY ord').map((r) => r.episode_id);
     const id = createPlaylist(name, ids);
-    run("UPDATE sync_meta SET v=? WHERE k='queue_playlist'", id); dataChanged();
+    run("UPDATE sync_meta SET v=? WHERE k='queue_playlist'", id); dataChanged('playlists'); dataChanged('queue');
     return id;
   });
 
@@ -1598,34 +1625,39 @@ function registerIpc() {
       LEFT JOIN episodes e ON e.id = i.episode_id WHERE p.id = ? GROUP BY p.id`, id);
     return p ? { ...p, ...playlistCovers(p.id) } : null;
   });
-  handle('playlists:create', (name, ids) => { const id = createPlaylist(name, Array.isArray(ids) ? ids : []); dataChanged(); return id; });
-  handle('playlists:rename', (id, name) => { run('UPDATE playlists SET name=?, updated_at=? WHERE id=?', cleanName(name), Date.now(), id); dataChanged(); });
-  handle('playlists:delete', (id) => { run('DELETE FROM playlists WHERE id=?', id); run("UPDATE sync_meta SET v=0 WHERE k='queue_playlist' AND v=?", id); dataChanged(); });
+  handle('playlists:create', (name, ids) => { const id = createPlaylist(name, Array.isArray(ids) ? ids : []); dataChanged('playlists'); return id; });
+  handle('playlists:rename', (id, name) => { run('UPDATE playlists SET name=?, updated_at=? WHERE id=?', cleanName(name), Date.now(), id); dataChanged('playlists'); });
+  handle('playlists:delete', (id) => { run('DELETE FROM playlists WHERE id=?', id); run("UPDATE sync_meta SET v=0 WHERE k='queue_playlist' AND v=?", id); dataChanged('playlists'); });
   // Adds an episode at the end; returns false if it is in the playlist already
   handle('playlists:add', (id, epId) => {
     if (get('SELECT 1 FROM playlist_items WHERE playlist_id=? AND episode_id=?', id, epId)) return false;
     run('INSERT INTO playlist_items(playlist_id, episode_id, ord) VALUES(?, ?, (SELECT COALESCE(MAX(ord), 0) + 1 FROM playlist_items WHERE playlist_id=?))', id, epId, id);
-    run('UPDATE playlists SET updated_at=? WHERE id=?', Date.now(), id); dataChanged();
+    run('UPDATE playlists SET updated_at=? WHERE id=?', Date.now(), id); dataChanged('playlists');
     return true;
   });
-  handle('playlists:remove', (id, epId) => { run('DELETE FROM playlist_items WHERE playlist_id=? AND episode_id=?', id, epId); run('UPDATE playlists SET updated_at=? WHERE id=?', Date.now(), id); dataChanged(); });
-  handle('playlists:move', (id, epId, to) => { if (moveIn('playlist_items', 'ord', 'episode_id', epId, to, id)) { run('UPDATE playlists SET updated_at=? WHERE id=?', Date.now(), id); dataChanged(); } });
-  // Plays a playlist: its episodes become the queue ('Up next'); returns the id of the first one (the UI starts it, which takes it out of
-  // the queue) or null if the playlist is empty
-  handle('playlists:play', (id) => {
+  handle('playlists:remove', (id, epId) => { run('DELETE FROM playlist_items WHERE playlist_id=? AND episode_id=?', id, epId); run('UPDATE playlists SET updated_at=? WHERE id=?', Date.now(), id); dataChanged('playlists'); });
+  handle('playlists:move', (id, epId, to) => { if (moveIn('playlist_items', 'ord', 'episode_id', epId, to, id)) { run('UPDATE playlists SET updated_at=? WHERE id=?', Date.now(), id); dataChanged('playlists'); } });
+  // Plays a playlist (fromEp = null) or one of its episodes (fromEp = episode id, started in the view of the playlist): the episode starts
+  // (the UI starts it; its id is returned, null if there is none) and the episodes after it in the playlist become 'Up next', in their
+  // order. Episodes that were in 'Up next' already move behind them (without the ones of the playlist that were added now), so they play
+  // after the playlist. 'Up next' counts as started from the playlist (named in 'Now playing') only if nothing else was in it.
+  handle('playlists:play', (id, fromEp) => {
     const ids = all('SELECT episode_id FROM playlist_items WHERE playlist_id=? ORDER BY ord', id).map((r) => r.episode_id);
-    if (!ids.length) return null;
+    const start = fromEp == null ? 0 : ids.indexOf(Number(fromEp));
+    if (start < 0 || !ids.length) return null;
+    const next = ids.slice(start + 1), taken = new Set([ids[start], ...next]);
+    const rest = all('SELECT episode_id FROM queue ORDER BY ord').map((r) => r.episode_id).filter((e) => !taken.has(e));
     DB.tx(db, () => {
       run('DELETE FROM queue');
-      ids.forEach((e, i) => run('INSERT INTO queue(ord, episode_id) VALUES(?, ?)', i + 1, e));
-      run("UPDATE sync_meta SET v=? WHERE k='queue_playlist'", id);
+      [...next, ...rest].forEach((e, i) => run('INSERT INTO queue(ord, episode_id) VALUES(?, ?)', i + 1, e));
+      run("UPDATE sync_meta SET v=? WHERE k='queue_playlist'", rest.length || !next.length ? 0 : id);
     });
-    dataChanged();
-    return ids[0];
+    dataChanged('queue');
+    return ids[start];
   });
   handle('queue:pop', () => {
     const r = get('SELECT ord, episode_id FROM queue ORDER BY ord LIMIT 1');
-    if (!r) return null; run('DELETE FROM queue WHERE ord=?', r.ord); dataChanged(); return r.episode_id;
+    if (!r) return null; run('DELETE FROM queue WHERE ord=?', r.ord); dataChanged('queue'); return r.episode_id;
   });
 
   // Downloads: start, cancel, delete, query running ones, open folder in the file manager, storage usage
@@ -1695,7 +1727,7 @@ function registerIpc() {
       }
       send('opml:progress', { done: ++done, total: chosen.length, run: true });
     })));
-    dataChanged();
+    dataChanged('feeds');
     return { ok, dup, fail, skipped: s.items.length - chosen.length, total: s.total };
   });
   // OPML export: write the subscriptions that match the filter (null = all) to an OPML file.
@@ -1745,12 +1777,14 @@ function registerIpc() {
     const icons = d.icons && typeof d.icons === 'object' ? Object.fromEntries(['back', 'play', 'pause', 'fwd'].filter((k) => /^data:image\/png;base64,/.test(d.icons[k] || '')).map((k) => [k, d.icons[k]])) : null;
     updateControls({ playing, hasEpisode: !!d.hasEpisode, ...(icons && Object.keys(icons).length === 4 ? { icons } : {}) });
   });
+  // Long tasks of the UI (see perfLog)
+  ipcMain.handle('app:perf', (_e, what, ms) => { if (Number.isFinite(ms) && ms > 0) perfLog('ui', what, ms); });
   // App icon in the color chosen in the settings (drawn by the UI in the shape of the system, see applyAppIcon in app.js); see setAppIcon
   ipcMain.handle('app:icon', (_e, dataUrl, accent) => setAppIcon(dataUrl, accent));
   // Start-up times of the UI (ms since the main process began): written together with the own marks to startup-times.json
   ipcMain.handle('app:startup', (_e, ui) => {
     startUi = Object.fromEntries((Array.isArray(ui) ? ui : []).filter((m) => Array.isArray(m) && typeof m[0] === 'string' && Number.isFinite(m[1])).map(([n, t]) => [n.slice(0, 40), Math.round(t - T0)]));
-    writeStartupTimes();
+    writeStartupTimes(); uiIsReady();
   });
   // Brings the window to the front (click on a notification)
   ipcMain.handle('app:show', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
@@ -1833,6 +1867,7 @@ app.whenReady().then(async () => {
 
   // podiverse-media://f/<episode id>: serves the downloaded file of the episode (the path comes from the database, never from the URL)
   protocol.handle('podiverse-media', async (req) => {
+    lastAct = 'media file';
     const id = Number(new URL(req.url).pathname.replace(/\D/g, ''));
     const ep = get('SELECT dl_path FROM episodes WHERE id=?', id);
     if (!ep || !ep.dl_path || !fs.existsSync(ep.dl_path)) return new Response(null, { status: 404 });
@@ -1840,6 +1875,7 @@ app.whenReady().then(async () => {
   });
   // podiverse-art://a/?u=<image URL>: serves the cached cover (loaded and resized on demand; only http/https allowed)
   protocol.handle('podiverse-art', async (req) => {
+    lastAct = 'cover';
     const u = new URL(req.url).searchParams.get('u');
     if (!u || !/^https?:\/\//i.test(u)) return new Response(null, { status: 400 });
     const file = path.join(dirs.art, sha1(u) + '.jpg');
@@ -1856,7 +1892,10 @@ app.whenReady().then(async () => {
   createWindow();
   mark('window created');
   win.once('ready-to-show', () => mark('window shown'));
-  startCleaner();
+  // The clean-up and the update at startup begin only when the first view is on screen (the UI reports it, see 'app:startup'; at the
+  // latest after 15 seconds): at the start the disk and the database belong to the window and the UI.
+  afterUi(() => setTimeout(startCleaner, 5000));
+  afterUi(() => setTimeout(() => { if (settings.onStart) refreshAll(false, { startup: true }); }, 2000));
 
   // Development/testing only: PODIVERSE_SHOT=<file.png> saves a screenshot after loading and quits the program
   win.webContents.once('did-finish-load', () => {
@@ -1868,9 +1907,7 @@ app.whenReady().then(async () => {
       }, Number(process.env.PODIVERSE_SHOT_DELAY) || 3000);
     }
   });
-  // After startup update all podcasts (if enabled) - after 2 seconds, once the start view has been built; afterwards a timer checks every
-  // minute whether the interval has elapsed
-  setTimeout(() => { if (settings.onStart) refreshAll(false, { startup: true }); }, 2000);
+  // Afterwards a timer checks every minute whether the interval of the automatic update has elapsed
   // Update notice: first check 15 seconds after the start, then every hour whether a day has passed
   setTimeout(updateTick, 15000); setInterval(updateTick, 3600e3);
   // The synchronisation starts together with it (it runs in the update process)
@@ -1881,9 +1918,9 @@ app.whenReady().then(async () => {
   setInterval(pumpPending, 60e3);
 });
 
-// Clean-up at the start: runs in its own process (cleaner.js, an Electron utility process) in parallel to the opening of the window, so
-// that it delays neither the window nor the UI - deleting leftover partial downloads, old chapter/transcript files and unused preview
-// shows. Its duration is noted in the start times ('cleanup done').
+// Clean-up at the start: runs in its own process (cleaner.js, an Electron utility process), 5 seconds after the first view is on screen,
+// so that it delays neither the window nor the UI - deleting leftover partial downloads, old chapter/transcript files and unused preview
+// shows. The time it finished is noted in the start times ('cleanup done').
 function startCleaner() {
   try {
     const c = utilityProcess.fork(path.join(__dirname, 'cleaner.js'), [], { serviceName: 'Podiverse Cleanup' });

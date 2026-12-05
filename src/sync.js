@@ -7,11 +7,13 @@
 //     devices ever write the same file, the sync services never produce conflict copies. The database itself is never put into the
 //     folder (a database file copied by a sync service while it is written would be damaged).
 //   - Synchronised: subscriptions, 'download automatically' and 'notify' per podcast, playback position (with the time of the last
-//     playback), played, saved and the queue 'Up next'; optionally (if switched on in the settings) the settings of the program that do not
+//     playback), played, saved, the queue 'Up next' and the playlists; optionally (if switched on in the settings) the settings of the program that do not
 //     belong to a device (see SYNCED_SETTINGS in main.js). Not synchronised: downloads, covers, folders and other device settings.
 //   - Every value has the time stamp of its last change (columns *_ts, set by the triggers in db.js). Merging takes the newer value per
 //     field ('last change wins'); a value taken over keeps the time stamp of the device it came from, so it is not sent back as a change.
-//     The queue is synchronised as a whole (the newest queue wins).
+//     The queue is synchronised as a whole (the newest queue wins). Playlists are recognised by their uid; per playlist the newest version
+//     wins as a whole (name and episodes, time = updated_at); a deleted playlist (playlist_gone) is deleted on the other devices unless it
+//     was changed there after the deletion.
 //   - Podcasts and episodes are recognised by the feed address (normalised, see normUrl) and the guid of the episode; podcasts that are
 //     subscribed on another device are subscribed here (the feed is loaded), episodes that are not known here yet are fetched by
 //     updating their podcast (at most once an hour per podcast).
@@ -24,6 +26,7 @@
 //   shows: [[feed_url, title, author, subscribed, sub_ts, auto_download, auto_ts, notify, notify_ts]],
 //   eps:   [[show index, guid, position, pos_ts, last_played, played, played_ts, saved, saved_at, saved_ts]],
 //   queue: { ts, items: [[show index, guid]] },
+//   playlists: [[uid, name, ts, [[show index, guid]]]], plGone: [[uid, ts]],
 //   settings: { values: { key: value }, ts: { key: ms } } (only if the device synchronises its settings) }
 const fs = require('fs');
 const fsp = fs.promises;
@@ -70,14 +73,19 @@ function create(ctx) {
     const shows = d.prepare(`SELECT id, feed_url, title, author, subscribed, sub_ts, auto_download, auto_ts, notify, notify_ts FROM shows
       WHERE sub_ts > 0 OR auto_ts > 0 OR notify_ts > 0
         OR id IN (SELECT show_id FROM episodes WHERE pos_ts > 0 OR played_ts > 0 OR saved_ts > 0)
-        OR id IN (SELECT e.show_id FROM queue q JOIN episodes e ON e.id = q.episode_id) ORDER BY id`).all();
+        OR id IN (SELECT e.show_id FROM queue q JOIN episodes e ON e.id = q.episode_id)
+        OR id IN (SELECT e.show_id FROM playlist_items i JOIN episodes e ON e.id = i.episode_id) ORDER BY id`).all();
     const idx = new Map(shows.map((s, i) => [s.id, i]));
     const eps = d.prepare('SELECT show_id, guid, position, pos_ts, last_played, played, played_ts, saved, saved_at, saved_ts FROM episodes WHERE pos_ts > 0 OR played_ts > 0 OR saved_ts > 0').all()
       .map((e) => [idx.get(e.show_id), e.guid, Math.round(e.position), e.pos_ts, e.last_played || 0, e.played, e.played_ts, e.saved, e.saved_at || 0, e.saved_ts]);
     const items = d.prepare('SELECT e.show_id, e.guid FROM queue q JOIN episodes e ON e.id = q.episode_id ORDER BY q.ord').all().map((r) => [idx.get(r.show_id), r.guid]);
+    const plItems = d.prepare('SELECT e.show_id, e.guid FROM playlist_items i JOIN episodes e ON e.id = i.episode_id WHERE i.playlist_id=? ORDER BY i.ord');
+    const playlists = d.prepare('SELECT id, uid, name, updated_at FROM playlists WHERE uid IS NOT NULL ORDER BY id').all()
+      .map((p) => [p.uid, p.name, p.updated_at, plItems.all(p.id).map((r) => [idx.get(r.show_id), r.guid])]);
+    const plGone = d.prepare('SELECT uid, ts FROM playlist_gone').all().map((g) => [g.uid, g.ts]);
     return {
       shows: shows.map((s) => [s.feed_url, s.title || '', s.author || '', s.subscribed, s.sub_ts, s.auto_download, s.auto_ts, s.notify, s.notify_ts]),
-      eps, queue: { ts: meta('queue_ts'), items },
+      eps, queue: { ts: meta('queue_ts'), items }, playlists, plGone,
       ...(cfg.settings ? { settings: cfg.settings } : {}),
     };
   }
@@ -147,6 +155,7 @@ function create(ctx) {
       const needed = new Set();
       for (const e of doc.eps) if (e[7] === 1) needed.add(e[0]);
       for (const it of (doc.queue && doc.queue.items) || []) needed.add(it[0]);
+      for (const pl of Array.isArray(doc.playlists) ? doc.playlists : []) for (const it of Array.isArray(pl[3]) ? pl[3] : []) needed.add(it[0]);
       doc.shows.forEach((s, i) => {
         const k = F.normUrl(s[0]);
         if (local.has(k)) return;
@@ -222,9 +231,65 @@ function create(ctx) {
         d.prepare("UPDATE sync_meta SET v=0 WHERE k='queue_playlist'").run(); // (the queue of another device is no playlist of this one)
         r.changed = true;
       }
+      if (mergePlaylists(docs, getEp, r)) r.changed = true;
     });
     if (r.eps.size) r.changed = true;
     return r;
+  }
+  // Playlists of the other devices (inside the transaction of merge). The newest version of a playlist (uid) wins as a whole; episodes
+  // that are not known here yet are left out for now - the playlist then keeps a time stamp 1 ms older, so that it is taken over again
+  // (complete) after their podcast was updated. Returns whether anything changed.
+  function mergePlaylists(docs, getEp, r) {
+    const d = db();
+    const remote = new Map(), goneR = new Map(), shows = showMap();
+    for (const doc of docs) {
+      const ids = doc.shows.map((s) => { const l = shows.get(F.normUrl(s[0])); return l ? l.id : null; });
+      for (const g of Array.isArray(doc.plGone) ? doc.plGone : []) if (typeof g[0] === 'string' && g[1] > (goneR.get(g[0]) || 0)) goneR.set(g[0], g[1]);
+      for (const pl of Array.isArray(doc.playlists) ? doc.playlists : []) {
+        const [uid, name, ts, items] = pl;
+        if (typeof uid !== 'string' || !/^[0-9a-f]{8,64}$/.test(uid) || !(ts > 0)) continue;
+        const o = remote.get(uid);
+        if (!o || ts > o.ts) remote.set(uid, { name: String(name || 'Playlist').slice(0, 200), ts, items: Array.isArray(items) ? items : [], ids });
+      }
+    }
+    if (!remote.size && !goneR.size) return false;
+    const local = new Map(d.prepare('SELECT id, uid, name, updated_at FROM playlists WHERE uid IS NOT NULL').all().map((p) => [p.uid, p]));
+    const goneL = new Map(d.prepare('SELECT uid, ts FROM playlist_gone').all().map((g) => [g.uid, g.ts]));
+    let changed = false;
+    for (const [uid, ts] of goneR) {
+      const l = local.get(uid);
+      if (l && l.updated_at <= ts) {
+        d.prepare('DELETE FROM playlists WHERE id=?').run(l.id);
+        d.prepare("UPDATE sync_meta SET v=0 WHERE k='queue_playlist' AND v=?").run(l.id);
+        local.delete(uid); changed = true;
+      }
+      if (!l || l.updated_at <= ts) d.prepare('INSERT OR REPLACE INTO playlist_gone(uid, ts) VALUES(?, ?)').run(uid, Math.max(ts, goneL.get(uid) || 0));
+    }
+    const items = d.prepare('SELECT episode_id FROM playlist_items WHERE playlist_id=? ORDER BY ord');
+    for (const [uid, p] of remote) {
+      if ((goneR.get(uid) || 0) >= p.ts || (goneL.get(uid) || 0) >= p.ts) continue;
+      const l = local.get(uid);
+      if (l && l.updated_at >= p.ts) continue;
+      const want = []; let complete = true;
+      for (const [si, guid] of p.items) {
+        const sid = p.ids[si]; if (!sid) { complete = false; continue; }
+        const e = getEp.get(sid, String(guid));
+        if (e) { if (!want.includes(e.id)) want.push(e.id); } else { complete = false; r.missing.add(sid); }
+      }
+      const ts = complete ? p.ts : p.ts - 1;
+      if (l && l.name === p.name && JSON.stringify(items.all(l.id).map((x) => x.episode_id)) === JSON.stringify(want)) {
+        if (l.updated_at !== ts) d.prepare('UPDATE playlists SET updated_at=? WHERE id=?').run(ts, l.id);
+        continue;
+      }
+      let id = l && l.id;
+      if (id) d.prepare('UPDATE playlists SET name=?, updated_at=? WHERE id=?').run(p.name, ts, id);
+      else id = Number(d.prepare('INSERT INTO playlists(name, created_at, updated_at, uid) VALUES(?, ?, ?, ?)').run(p.name, p.ts, ts, uid).lastInsertRowid);
+      d.prepare('DELETE FROM playlist_items WHERE playlist_id=?').run(id);
+      const ins = d.prepare('INSERT INTO playlist_items(playlist_id, episode_id, ord) VALUES(?, ?, ?)');
+      want.forEach((e, i) => ins.run(id, e, i + 1));
+      changed = true;
+    }
+    return changed;
   }
   async function importNow() {
     if (!cfg) return;
