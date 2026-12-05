@@ -546,3 +546,9 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 .help-body li { margin-bottom: 4px; }
 /* OPML import: filters inside the list of new podcasts */
 .picklist .expcols { margin-top: 12px; }
+
+/* Drag and drop of episode rows ('Up next', playlists): the dragged row is dimmed, a line shows where it lands */
+.ep.dnd { cursor: grab; }
+.ep.dragging { opacity: .45; }
+.ep.drop-before { box-shadow: inset 0 3px 0 var(--fill); }
+.ep.drop-after { box-shadow: inset 0 -3px 0 var(--fill); }

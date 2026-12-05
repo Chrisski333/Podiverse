@@ -237,11 +237,43 @@ function parse(xml) {
   if (!result) throw new Error('Not a valid podcast feed');
   return result;
 }
+// Namespaces of the podcast extensions: feeds may bind them to other prefixes than the usual ones (e.g. xmlns:podcastindex= or
+// xmlns:pi= instead of xmlns:podcast=, xmlns:podlove= instead of xmlns:psc=). The prefixes of a feed are read from the xmlns attributes of
+// rss and channel; the tags with another prefix are copied to the usual name (see aliasNs), so that the readers below find them.
+const NS = [
+  [/podcastindex\.org\/namespace\/1\.0|podcastindex-org\/podcast-namespace/i, 'podcast', ['person', 'transcript', 'chapters']],
+  [/podlove\.org\/simple-chapters/i, 'psc', ['chapters']],
+];
+function nsAliases(...nodes) {
+  const out = [];
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    for (const [k, v] of Object.entries(node)) {
+      const m = /^@_xmlns:(.+)$/.exec(k);
+      if (!m) continue;
+      for (const [re, std, tags] of NS) if (re.test(String(v)) && m[1] !== std) out.push([m[1], std, tags]);
+    }
+  }
+  return out;
+}
+function aliasNs(node, aliases) {
+  if (!node || typeof node !== 'object') return;
+  for (const [pre, std, tags] of aliases) {
+    for (const tag of tags) {
+      const v = node[pre + ':' + tag];
+      if (v != null && node[std + ':' + tag] == null) node[std + ':' + tag] = v;
+    }
+    // Podlove chapters: also the inner chapter tags
+    if (std === 'psc') for (const c of list(node['psc:chapters'])) if (c && typeof c === 'object' && c[pre + ':chapter'] != null && c['psc:chapter'] == null) c['psc:chapter'] = c[pre + ':chapter'];
+  }
+}
 // Reads show and episodes from the parsed document (null if it is not an RSS feed)
 function readFeed(doc) {
   const ch = doc && doc.rss && doc.rss.channel;
   const channel = Array.isArray(ch) ? ch[0] : ch;
   if (!channel || typeof channel !== 'object') return null;
+  const aliases = nsAliases(doc.rss, channel);
+  if (aliases.length) { aliasNs(channel, aliases); for (const it of channel.item || []) aliasNs(it, aliases); }
   const cats = channel['itunes:category'];
   const show = {
     title: stripTags(txt(channel.title)),
@@ -299,7 +331,7 @@ function readFeed(doc) {
 // Fingerprint of a feed: SHA-1 of its text plus PARSER_VERSION. If a feed has the same fingerprint as at its last update, nothing in it
 // changed: main.js then skips parsing and writing it (most feeds do not change between two updates, and most servers do not support
 // conditional requests). PARSER_VERSION is raised whenever the reading of feeds changes, so that every feed is read anew once.
-const PARSER_VERSION = '1.9.0';
+const PARSER_VERSION = '2.0.1';
 const fingerprint = (xml) => crypto.createHash('sha1').update(PARSER_VERSION).update(xml).digest('hex');
 
 // OPML: collects all <outline> entries with a feed address (xmlUrl) - also from nested folders; the spelling of the attribute is handled

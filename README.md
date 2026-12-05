@@ -34,7 +34,7 @@ npm run icon         # regenerate build/icon.png
 
 All three platforms can also be built on GitHub: the workflow `.github/workflows/build.yml` (Actions tab -> "Build" -> "Run workflow",
 or push a tag such as `v1.5.1`, or push to a `main-*` branch with `[build]` in the commit message) builds macOS (Apple silicon + Intel),
-Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v2.0.0`; building a version again
+Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v2.0.1`; building a version again
 replaces its files). Releases do not use the storage for Actions artifacts. The newest release is kept; older ones are deleted 7 days
 after a newer one appeared, at most 10 are kept (also daily, once the workflow is on the default branch).
 
@@ -76,14 +76,14 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   and the start of the next episode from "Up next" (both only while Podiverse is in the background). A click opens the matching place
 - **Unsubscribe**: also from the info window (bottom left); the app asks first (with "Don't ask again"; can be switched in the settings)
 - **Now Playing** (top of the sidebar): the episode that is playing - cover, date and length, title, podcast, play/pause, add to a
-  playlist, details, people, description, chapters and transcript (it follows the playback inside its own box) - and below it **Up Next**:
-  the episodes played afterwards, either the playlist that was started (named, with a link) or an own selection (episode menu: "Play
-  next" / "Add to Up Next"); entries can be moved (up, down, to the top) or removed, an own selection can be saved as a playlist, and the
+  playlist, people, description, chapters and transcript (it follows the playback inside its own box) - and below it **Up Next**:
+  the episodes played afterwards, either the playlist that was started (named, with a link) or an own selection (episode menu: "Add to
+  Up Next"); entries can be moved (drag and drop, or up, down, to the top through their menu) or removed, an own selection can be saved as a playlist, and the
   list can be cleared. The search field searches Up Next. (Up Next replaces the former view of the same name; the player button opens
   Now Playing.)
 - **Playlists**: own view with all playlists (picture of the first covers, number of episodes, length; right click: play, rename,
-  delete) and one view per playlist (play, rename, delete with confirmation, episodes moved up/down/to the top or removed through their
-  menu). Episodes are added through their menu or the details ("Add to playlist…": an existing playlist or a new one with the episode).
+  delete) and one view per playlist (play, rename, delete with confirmation, episodes moved by drag and drop or up/down/to the top and removed
+  through their menu). Episodes are added through their menu or the details ("Add to playlist…": an existing playlist or a new one with the episode).
   Playing a playlist turns it into Up Next. Tables `playlists` / `playlist_items`; not synchronised between devices.
 - **Help**: question mark next to the gear, macOS menu "Help" (Cmd+?) and F1 - topics on the left, text on the right, in all languages
   of the UI (`renderer/help.js`).
@@ -114,7 +114,11 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   marked and kept in view), searchable, a click plays from there; word-by-word files are joined into readable sections. Chapter and
   transcript files are loaded only when needed and kept for 30 days (`src/extras.js`).
 - **People** (`<podcast:person>`): hosts on the show page, hosts and guests in the episode details; a click opens the person with their
-  podcasts and the episodes in which they appear.
+  podcasts and the episodes in which they appear. People, transcripts and chapters are read also if a feed binds the Podcasting 2.0 /
+  Podlove namespace to another prefix. (Apple Podcasts shows its own, automatically created transcripts and the people entered in Apple
+  Podcasts Connect - neither is part of the feed, so other apps cannot show them.)
+- **Start view**: settings, tab "Interface" - the view shown when Podiverse starts (default "Shows"; without subscriptions "Discover").
+  Start times are written to `startup-times.json` in the data folder (for finding slow starts).
 - **Update notice**: looks for a newer release on GitHub (after the start and once a day, can be switched off; "Check now" in the
   settings, tab "Other") and shows a link to the release page at the bottom of the sidebar. Nothing is downloaded or installed. Needs
   release information that can be read without signing in (a public repository).

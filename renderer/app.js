@@ -6,6 +6,8 @@
 // window.podiverse (preload.js) from the main process. Texts are not in the code but in the translation files i18n-a.js / i18n-b.js and
 // are retrieved with t('key').
 'use strict';
+// Start-up times of the UI (sent to the main process at the end of init, see 'app:startup' in main.js)
+const UI_MARKS = [['ui script', Date.now()]];
 // Interface to the main process (see preload.js)
 const api = window.podiverse;
 // Shorthand for document.querySelector
@@ -58,7 +60,7 @@ const ICONS = {
   nowplaying: `<path ${S} d="M5 10v4M9 6v12M13 9v6M17 4v16M21 10v4"/>`,
   playlist: `<path ${S} d="M4 6h11M4 11h11M4 16h6"/><circle ${S} cx="16" cy="17" r="2.5"/><path ${S} d="M18.5 17V8l3-1"/>`,
   help: `<circle ${S} cx="12" cy="12" r="9"/><path ${S} d="M9.5 9.5a2.6 2.6 0 0 1 5 .9c0 1.7-2.5 2.2-2.5 3.9M12 17.3v.01"/>`,
-  speaker: `<path ${S} d="M4 9.5h3.5L12 6v12l-4.5-3.5H4z"/><path ${S} d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>`,
+  output: `<path ${S} d="M6.3 17.2a8 8 0 1 1 11.4 0M8.8 14.6a4.5 4.5 0 1 1 6.4 0"/><path fill="currentColor" d="M12 13.5l4.2 6.5H7.8z"/>`,
   person: `<circle ${S} cx="12" cy="8" r="4"/><path ${S} d="M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6"/>`,
   link: `<path ${S} d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.2 1.2M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/>`,
   volume: `<path ${S} d="M4 9.5v5h4l5 4v-13l-5 4zM16.5 9a4 4 0 0 1 0 6"/>`,
@@ -374,6 +376,9 @@ const viewOn = (id) => (id === 'discover' ? SET.discoverOn !== false : id === 'h
 // The view to show instead of a switched off one, and at program start: 'Recommendations', otherwise the shows; without subscriptions
 // 'Discover' (if it is on)
 const startView = () => (!state.shows.length && viewOn('discover') ? 'discover' : viewOn('home') ? 'home' : 'shows');
+// The view at program start: the one chosen in the settings (default 'Shows'; if it is switched off, 'Shows'); without subscriptions
+// 'Discover' (if it is on), so that a new user can find podcasts at once
+const firstView = () => (!state.shows.length && viewOn('discover') ? 'discover' : NAV.some((n) => n.id === SET.startView) && viewOn(SET.startView) ? SET.startView : 'shows');
 function buildNav() {
   const nav = $('#nav'); nav.replaceChildren();
   for (const n of NAV) {
@@ -465,16 +470,51 @@ function episodeRow(e, i, opts = {}) {
       dlButton(e),
       h('button', { title: t('ep.more'), onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); epMenu(e, r.right - 200, r.bottom + 4, opts.menu && opts.menu(e)); }, html: icon('more', 18) })));
   if (opts.menu) row.oncontextmenu = (ev) => { ev.preventDefault(); epMenu(e, ev.clientX, ev.clientY, opts.menu(e)); };
+  if (opts.reorder) dndRow(row, e, i, opts.reorder);
   return row;
 }
+// Drag and drop of episode rows ('Up next', playlists): a row is dragged onto another one; a line above or below it shows where it lands.
+// reorder.move(episode id, new index) does the move (the main process writes the new order and reports the change, the list is reloaded);
+// reorder.key tells the lists apart (a row can only be dropped into its own list). Near the top or bottom edge of the main area the view
+// scrolls along. The rows of the virtual list can be replaced while dragging - so the state lives here, not in the row.
+let dragState = null;
+const clearDrop = () => document.querySelectorAll('.ep.drop-before, .ep.drop-after').forEach((r) => r.classList.remove('drop-before', 'drop-after'));
+function dndRow(row, e, i, reorder) {
+  row.draggable = true; row.classList.add('dnd');
+  row.addEventListener('dragstart', (ev) => {
+    dragState = { id: e.id, from: i, key: reorder.key, move: reorder.move, target: i };
+    ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', String(e.id));
+    setTimeout(() => row.classList.add('dragging'), 0);
+  });
+  row.addEventListener('dragend', () => { row.classList.remove('dragging'); clearDrop(); dragState = null; });
+  row.addEventListener('dragover', (ev) => {
+    if (!dragState || dragState.key !== reorder.key) return;
+    ev.preventDefault(); ev.dataTransfer.dropEffect = 'move';
+    const r = row.getBoundingClientRect(), after = ev.clientY > r.top + r.height / 2;
+    clearDrop(); row.classList.add(after ? 'drop-after' : 'drop-before');
+    dragState.target = i + (after ? 1 : 0);
+    // scroll along near the edges of the main area
+    const m = main.getBoundingClientRect();
+    if (ev.clientY < m.top + 90) main.scrollTop -= 18; else if (ev.clientY > m.bottom - 70) main.scrollTop += 18;
+  });
+  row.addEventListener('drop', (ev) => {
+    if (!dragState || dragState.key !== reorder.key) return;
+    ev.preventDefault();
+    let to = dragState.target; if (to > dragState.from) to--;
+    if (to !== dragState.from) dragState.move(dragState.id, to);
+    clearDrop(); dragState = null;
+  });
+}
+document.addEventListener('dragend', () => { clearDrop(); dragState = null; });
 // List of all episodes of a view (scope) as a virtual list; shows 'empty' if there are none
 // menu(e) = optional extra entries at the top of the episode menu (e.g. move up/down in a playlist)
-function episodeList(scope, { showName = true, empty, menu } = {}) {
+// reorder = { key, move(episode id, index) }: rows can be moved by drag and drop (see dndRow)
+function episodeList(scope, { showName = true, empty, menu, reorder } = {}) {
   const src = new PagedSource(scope);
   const wrap = h('div');
   src.init().then(() => {
     if (!src.count) { wrap.append(empty || h('div', { class: 'empty' }, t('e.empty'))); return; }
-    const vl = new VList({ scroller: main, source: src, rowH: 124, render: (e, i) => episodeRow(e, i, { showName, menu }) });
+    const vl = new VList({ scroller: main, source: src, rowH: 124, render: (e, i) => episodeRow(e, i, { showName, menu, reorder }) });
     state.lists.push(vl); vl.mount(wrap);
   });
   return wrap;
@@ -586,14 +626,13 @@ function popup(x, y, items) {
   m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
   return m;
 }
-// Context menu of an episode (play, 'Up next', playlist, save, mark as played, download, go to show, details); extra = entries of the
+// Context menu of an episode (play, add to / remove from 'Up next', playlist, save, mark as played, download, go to show, details); extra = entries of the
 // list it is shown in (they come first)
 function epMenu(e, x, y, extra) {
   const q = state.queueIds.has(e.id);
   popup(x, y, [
     ...(extra && extra.length ? [...extra, '-'] : []),
     { label: t('m.play'), icon: 'play', run: () => playEpisode(e.id) },
-    { label: t('m.next'), icon: 'queue', run: () => queueAdd(e.id, true) },
     { label: q ? t('m.removeQ') : t('m.addQ'), icon: 'queue', run: () => (q ? queueRemove(e.id) : queueAdd(e.id, false)) },
     { label: t('m.toPlaylist'), icon: 'playlist', run: () => playlistPicker(e, x, y) },
     '-',
@@ -1045,7 +1084,7 @@ const VIEWS = {
       barHost, listHost));
     bar(); draw();
   },
-  // 'Now playing': the episode that is playing (cover, date and length, title, podcast, play button, people, description, chapters and
+  // 'Now playing': the episode that is playing (cover, date and length, title, podcast, play button, add to playlist, people, description, chapters and
   // transcript) and below it 'Up next' - the queue, either the playlist it was started from (named) or episodes the user chose; it can be
   // saved as a playlist, cleared and its entries moved or removed. The search field searches 'Up next'. Without an episode only 'Up next'.
   async nowplaying(route) {
@@ -1070,8 +1109,7 @@ const VIEWS = {
           h('h1', { class: 'np-h1' }, e.title),
           h('div', { class: 'au' }, h('span', { class: 'lnk', onclick: () => go({ name: 'show', id: e.show_id }) }, e.show_title)),
           h('div', { class: 'btns' }, playBtn,
-            h('button', { class: 'btn sec', onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); playlistPicker(e, r.left, r.bottom + 4, true); } }, ic('playlist', 16), t('d.toPlaylist')),
-            h('button', { class: 'btn sec', onclick: () => openEpisode(e.id) }, ic('info', 16), t('np.details'))),
+            h('button', { class: 'btn sec', onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); playlistPicker(e, r.left, r.bottom + 4, true); } }, ic('playlist', 16), t('d.toPlaylist'))),
           x && x.people.length ? peopleRow(x.people) : null)),
         ...(e.description ? [desc, more] : []));
       // chapters and transcript (loaded when needed, see extras.js)
@@ -1102,6 +1140,8 @@ const VIEWS = {
           h('span', { class: 'grow' }), saveBtn,
           ids.length ? h('button', { class: 'btn sec sm', onclick: () => api.queue.clear() }, t('q.clear')) : null),
         episodeList({ kind: 'queue', q, fields }, { empty: q ? noHits(q) : h('div', { class: 'empty sm' }, t('np.upEmpty')),
+          // (moving by drag and drop only without a search text - the positions of a filtered list are not the ones of the queue)
+          reorder: q ? null : { key: 'queue', move: (id, to) => api.queue.move(id, to) },
           menu: (ep) => [
             { label: t('m.up'), icon: 'chevron', run: () => api.queue.move(ep.id, 'up') },
             { label: t('m.down'), icon: 'chevron', run: () => api.queue.move(ep.id, 'down') },
@@ -1140,6 +1180,7 @@ const VIEWS = {
             h('button', { class: 'btn sec', onclick: () => deletePlaylist(p, true) }, ic('trash', 16), t('pl.delete'))))),
       h('div', { class: 'page-h', style: 'margin-top:8px' }, h('h2', { class: 'sec', style: 'margin:0' }, t('show.eps', { n: p.n })), q ? h('span', { class: 'sub' }, searchSub(q)) : null),
       episodeList({ kind: 'playlist', playlistId: p.id, q, fields }, { empty: q ? noHits(q) : h('div', { class: 'empty sm' }, t('pl.empty')),
+        reorder: q ? null : { key: 'pl' + p.id, move: (id, to) => api.playlists.move(p.id, id, to) },
         menu: (ep) => [
           { label: t('m.up'), icon: 'chevron', run: () => api.playlists.move(p.id, ep.id, 'up') },
           { label: t('m.down'), icon: 'chevron', run: () => api.playlists.move(p.id, ep.id, 'down') },
@@ -2553,7 +2594,7 @@ function applyLang() {
 async function saveSetting(patch) { SET = { ...SET, ...(await api.settings.set(patch)) }; }
 // Settings window with six tabs; changes take effect immediately:
 //   Interface: language, appearance (system/light/dark), button color, the views 'Recommendations' (with or without podcasts from outside
-//              the subscriptions) and 'Discover' on/off
+//              the subscriptions) and 'Discover' on/off, the view at program start
 //   Podcasts:  update interval, period of 'Latest episodes', update at startup, ask before unsubscribing, the podcast directories (Apple,
 //              Podcast Index or both), the podcasts hidden from 'Discover' and the recommendations (reset button, only while one of them is on
 //              and there are any)
@@ -2606,7 +2647,9 @@ async function openSettings() {
         await saveSetting({ discoverOn: ev.target.checked }); applyDiscoverUI();
         if (state.route && !viewOn(state.route.name)) go({ name: startView() }, { replace: true });
         openSettings();
-      } }), t('set.discover'))),
+      } }), t('set.discover')),
+      // View at program start (the views that are switched on)
+      row(t('set.startView'), sel(viewOn(SET.startView || 'shows') ? SET.startView || 'shows' : 'shows', NAV.filter((n) => n.id && viewOn(n.id)).map((n) => [n.id, t(n.label)]), (v) => saveSetting({ startView: v })))),
     // Tab 'Podcasts': update interval, period of 'Latest episodes', update at startup, ask before unsubscribing, hidden podcasts (reset only while 'Discover' or the outside recommendations are on and there are any)
     panel('pod',
       row(t('set.upd'), sel(SET.interval, INTERVAL_KEYS.map((k) => [k, t('set.upd' + k[0].toUpperCase() + k.slice(1))]), (v) => saveSetting({ interval: v }))),
@@ -2667,7 +2710,7 @@ applySink();
 let outputPaint = null;
 // Button of the player: menu with the output devices (the chosen one checked)
 const outBtn = $('#p-output');
-setIcon(outBtn, 'speaker', 20);
+setIcon(outBtn, 'output', 20);
 if (typeof media.setSinkId !== 'function') outBtn.classList.add('hidden');
 outBtn.onclick = async () => {
   const list = await outputDevices();
@@ -2902,10 +2945,14 @@ setIcon('#btn-settings', 'gear', 20);
 (async function init() {
   try { SET = { ...SET, ...(await api.settings.get()) }; } catch {}
   applyAccent(); applyLang();
+  UI_MARKS.push(['ui settings', Date.now()]);
   await Promise.all([loadShows(), queueRefresh()]);
   (await api.dl.active()).forEach((d) => state.dl.set(d.id, d));
   updateBadges();
-  await go({ name: startView() }, { replace: true });
+  UI_MARKS.push(['ui library', Date.now()]);
+  await go({ name: firstView() }, { replace: true });
+  UI_MARKS.push(['ui first view', Date.now()]);
   // restore the last played episode (paused)
   try { const last = Number(localStorage.getItem('lastEp')); if (last) playEpisode(last, { autostart: false }); } catch {}
+  api.startupTimes(UI_MARKS).catch(() => {});
 })();

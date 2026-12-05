@@ -42,6 +42,10 @@ if (process.env.PODIVERSE_DATA) app.setPath('userData', process.env.PODIVERSE_DA
 // Windows: the app id groups the taskbar buttons and links shortcuts, notifications and the media overlay to Podiverse
 // (the same id as build.appId in package.json, which the installer gives to its shortcuts)
 if (process.platform === 'win32') app.setAppUserModelId('app.podiverse.desktop');
+// Start-up times (ms since the main process began): written to startup-times.json in the data folder after the start, so that a slow
+// start can be analysed (also the marks of the UI, see 'app:startup' in app.js)
+const T0 = Date.now(), startMarks = [];
+const mark = (name) => startMarks.push([name, Date.now() - T0]);
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 
@@ -78,11 +82,13 @@ const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
 // dirSource = podcast directories of 'Discover' and the recommendations: 'both', 'apple' or 'pi' (Podcast Index),
 // gpService / gpServer / gpUser / gpPass = gpodder synchronisation ('' = off, 'nextcloud' or 'gpodder'; see gpodder.js) - the password is stored
 // encrypted with the key store of the system (safeStorage), see gpPassword
-const DEFAULTS = { gpService: '', gpServer: '', gpUser: '', gpPass: '', syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, homeOn: true, recExternal: true, dirSource: 'both', notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
+// startView = view shown at program start (see START_VIEWS), bundleIcon = color of the custom icon set on the macOS app (see setAppIcon)
+const START_VIEWS = ['nowplaying', 'home', 'discover', 'shows', 'latest', 'playlists', 'saved', 'downloads'];
+const DEFAULTS = { startView: 'shows', bundleIcon: '', gpService: '', gpServer: '', gpUser: '', gpPass: '', syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, homeOn: true, recExternal: true, dirSource: 'both', notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
 // Settings that are synchronised across devices if syncSettings is on. Not synchronised are the ones that belong to a device: folders
 // (downloads, synchronisation), parallel downloads (depends on the connection), the device id and the times of the last updates.
 const SYNCED_SETTINGS = ['lang', 'theme', 'accent', 'accentChosen', 'skipBack', 'skipFwd', 'interval', 'onStart', 'autoDeleteDl', 'discoverOn',
-  'latestRange', 'confirmUnsub', 'notifyNew', 'notifyDl', 'notifyNext', 'stats', 'updateCheck', 'homeOn', 'recExternal', 'dirSource'];
+  'latestRange', 'confirmUnsub', 'notifyNew', 'notifyDl', 'notifyNext', 'stats', 'updateCheck', 'homeOn', 'recExternal', 'dirSource', 'startView'];
 // Current settings in memory (saved to settings.json on every change)
 let settings = { ...DEFAULTS, setTs: {} };
 // Path of the settings file inside the data folder
@@ -128,6 +134,8 @@ function setSettings(p, save = true, opts = {}) {
   if (typeof p.syncSettings === 'boolean') settings.syncSettings = p.syncSettings;
   if (typeof p.updateCheck === 'boolean') settings.updateCheck = p.updateCheck;
   if (typeof p.homeOn === 'boolean') settings.homeOn = p.homeOn;
+  if (typeof p.bundleIcon === 'string' && /^[a-z]{0,10}$/.test(p.bundleIcon)) settings.bundleIcon = p.bundleIcon;
+  if (START_VIEWS.includes(p.startView)) settings.startView = p.startView;
   if (typeof p.recExternal === 'boolean') settings.recExternal = p.recExternal;
   if (['both', 'apple', 'pi'].includes(p.dirSource)) settings.dirSource = p.dirSource;
   if (['', 'nextcloud', 'gpodder'].includes(p.gpService)) settings.gpService = p.gpService;
@@ -154,7 +162,7 @@ function applyTheme() {
 }
 // Settings that are passed on to the UI (including the system languages for automatic language detection, and the program version)
 const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'teal', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn, latestRange: settings.latestRange, confirmUnsub: settings.confirmUnsub,
-  notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext, syncDir: settings.syncDir, syncSettings: settings.syncSettings, updateCheck: settings.updateCheck, homeOn: settings.homeOn, recExternal: settings.recExternal, dirSource: settings.dirSource, piAvailable: PI.available(),
+  notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext, syncDir: settings.syncDir, syncSettings: settings.syncSettings, updateCheck: settings.updateCheck, homeOn: settings.homeOn, recExternal: settings.recExternal, startView: settings.startView, dirSource: settings.dirSource, piAvailable: PI.available(),
   gpService: settings.gpService, gpServer: settings.gpServer, gpUser: settings.gpUser, gpHasPass: !!settings.gpPass,
   systemLangs: [...app.getPreferredSystemLanguages(), app.getLocale()], version: app.getVersion() });
 // Start time of the program (for the delayed catch-up update)
@@ -410,11 +418,14 @@ function setAppIcon(dataUrl, accent) {
     // the app bundle (…/Podiverse.app) - only in the installed program, not when running from the source folder
     const bundle = path.resolve(process.execPath, '..', '..', '..');
     if (!app.isPackaged || !bundle.endsWith('.app')) return;
+    // (only when the color changed since the last time - the custom icon stays on the app; setting it again at every start would
+    // cost time and make the Dock and the Finder redraw it)
+    if (settings.bundleIcon === k) return;
     const png = path.join(ICON_DIR(), `podiverse-${k}-mac.png`);
     try { if (!original) fs.writeFileSync(png, img.toPNG()); } catch { return; }
     const script = "function run(a) { ObjC.import('AppKit'); var img = a[0] ? $.NSImage.alloc.initWithContentsOfFile(a[0]) : null; " +
       'return $.NSWorkspace.sharedWorkspace.setIconForFileOptions(img, a[1], 0); }';
-    execFile('osascript', ['-l', 'JavaScript', '-e', script, original ? '' : png, bundle], (err) => { if (err) console.warn('app icon:', err.message); });
+    execFile('osascript', ['-l', 'JavaScript', '-e', script, original ? '' : png, bundle], (err) => { if (err) console.warn('app icon:', err.message); else setSettings({ bundleIcon: k }); });
   } else if (process.platform === 'win32') {
     if (win && !win.isDestroyed()) win.setIcon(img);
     let ico = process.execPath;
@@ -430,8 +441,14 @@ function setAppIcon(dataUrl, accent) {
 // Runs in the update process (see gpodder.js); here: the account (password encrypted with safeStorage - prefix 'enc:'; where the system
 // offers no key store, e.g. Linux without a keyring, it is only base64 encoded - prefix 'b64:'), the configuration and its state.
 let gpStatus = { on: false };
+// (decrypted once and kept in memory: on macOS every access to the key store can take a while and may even ask the user)
+let gpPassCache = null;
 const gpPassword = () => {
   const v = settings.gpPass || '';
+  if (gpPassCache && gpPassCache.v === v) return gpPassCache.p;
+  const p = gpDecrypt(v); gpPassCache = { v, p }; return p;
+};
+const gpDecrypt = (v) => {
   try {
     if (v.startsWith('enc:')) return safeStorage.decryptString(Buffer.from(v.slice(4), 'base64'));
     if (v.startsWith('b64:')) return Buffer.from(v.slice(4), 'base64').toString('utf8');
@@ -595,12 +612,13 @@ function createPlaylist(name, ids) {
 const playlistCovers = (id) => all(`SELECT COALESCE(e.image_url, s.image_url) AS img FROM playlist_items i JOIN episodes e ON e.id = i.episode_id JOIN shows s ON s.id = e.show_id
   WHERE i.playlist_id = ? ORDER BY i.ord LIMIT 4`, id).map((r) => r.img).filter(Boolean);
 // Moves the entry with the episode 'epId' in an ordered table (queue or playlist_items of the playlist 'pid'): to = 'up' | 'down' | 'top' |
-// 'bottom'. The order is rewritten as 1, 2, 3, ... Returns true if something moved.
+// 'bottom' or the new index (drag and drop). The order is rewritten as 1, 2, 3, ... Returns true if something moved.
 function moveIn(table, ordCol, epCol, epId, to, pid) {
   const where = pid == null ? '' : ' WHERE playlist_id = ' + Number(pid);
   const ids = all(`SELECT ${epCol} AS e FROM ${table}${where} ORDER BY ${ordCol}`).map((r) => r.e);
   const i = ids.indexOf(Number(epId)); if (i < 0) return false;
-  const j = to === 'up' ? i - 1 : to === 'down' ? i + 1 : to === 'top' ? 0 : to === 'bottom' ? ids.length - 1 : i;
+  const j = typeof to === 'number' && Number.isInteger(to) ? Math.max(0, Math.min(ids.length - 1, to)) // (drag and drop: the new index)
+    : to === 'up' ? i - 1 : to === 'down' ? i + 1 : to === 'top' ? 0 : to === 'bottom' ? ids.length - 1 : i;
   if (j < 0 || j >= ids.length || j === i) return false;
   ids.splice(j, 0, ids.splice(i, 1)[0]);
   DB.tx(db, () => {
@@ -1621,6 +1639,12 @@ function registerIpc() {
   });
   // App icon in the color chosen in the settings (drawn by the UI in the shape of the system, see applyAppIcon in app.js); see setAppIcon
   ipcMain.handle('app:icon', (_e, dataUrl, accent) => setAppIcon(dataUrl, accent));
+  // Start-up times of the UI (ms since the main process began): written together with the own marks to startup-times.json
+  ipcMain.handle('app:startup', (_e, ui) => {
+    const out = { version: app.getVersion(), platform: process.platform + ' ' + os.release(), arch: process.arch, at: new Date().toISOString(),
+      main: Object.fromEntries(startMarks), ui: Object.fromEntries((Array.isArray(ui) ? ui : []).filter((m) => Array.isArray(m) && typeof m[0] === 'string' && Number.isFinite(m[1])).map(([n, t]) => [n.slice(0, 40), Math.round(t - T0)])) };
+    try { fs.writeFileSync(path.join(app.getPath('userData'), 'startup-times.json'), JSON.stringify(out, null, 2)); } catch { /* not writable */ }
+  });
   // Brings the window to the front (click on a notification)
   ipcMain.handle('app:show', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
   ipcMain.handle('title:set', (_e, s) => { if (win && !win.isDestroyed()) win.setTitle(String(s || 'Podiverse').slice(0, 300)); });
@@ -1682,31 +1706,16 @@ function createWindow() {
 // Startup: create folders, load settings and database, clean up, register protocols and IPC, open the window
 app.whenReady().then(async () => {
   if (!gotLock) return; // second instance: it is quitting, do not touch the database of the first one
+  mark('ready');
   dirs = { downloads: path.join(app.getPath('userData'), 'Downloads'), art: path.join(app.getPath('userData'), 'ArtCache') };
   for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
   loadSettings(); applyTheme();
   if (!settings.deviceId) setSettings({ deviceId: crypto.randomBytes(16).toString('hex') });
   // Open (or create) the database inside the data folder
   db = DB.open(path.join(app.getPath('userData'), 'podiverse.db'));
-
-  // Clean-up: delete leftover partial downloads (.part), reset stuck download states and
-  // remove long-unused preview shows (not subscribed, without saved/played/downloaded episodes)
-  // (the files are inside the podcast sub folders, so every sub folder is searched as well)
-  for (const d of [dirs.downloads, settings.downloadDir]) {
-    if (!d) continue;
-    try {
-      for (const f of fs.readdirSync(d, { withFileTypes: true })) {
-        if (f.isDirectory()) { for (const g of fs.readdirSync(path.join(d, f.name))) if (g.endsWith('.part')) fs.unlinkSync(path.join(d, f.name, g)); }
-        else if (f.name.endsWith('.part')) fs.unlinkSync(path.join(d, f.name));
-      }
-    } catch { /* folder missing */ }
-  }
+  mark('database');
+  // Downloads that were running when the program ended are not running any more
   run("UPDATE episodes SET dl_state=NULL WHERE dl_state IN ('queued','downloading')");
-  X.cleanup(); // old chapter/transcript files
-  // (with the synchronisation on, shows that were unsubscribed are kept: their row records the unsubscription for the other devices)
-  run(`DELETE FROM shows WHERE subscribed=0 AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.show_id=shows.id AND
-       (e.saved=1 OR e.dl_state IS NOT NULL OR e.position>0 OR e.played=1 OR e.id IN (SELECT episode_id FROM queue) OR e.id IN (SELECT episode_id FROM playlist_items)))
-       AND last_refresh < ? AND (sub_ts = 0 OR ? = 0)`, Date.now() - 3600e3, settings.syncDir ? 1 : 0);
 
   // podiverse-media://f/<episode id>: serves the downloaded file of the episode (the path comes from the database, never from the URL)
   protocol.handle('podiverse-media', async (req) => {
@@ -1731,6 +1740,8 @@ app.whenReady().then(async () => {
   if (MAC_MENU) { app.setAboutPanelOptions({ applicationName: 'Podiverse', applicationVersion: app.getVersion() }); buildMacMenu({}); }
   else Menu.setApplicationMenu(null);
   createWindow();
+  mark('window created');
+  win.once('ready-to-show', () => { mark('window shown'); setTimeout(cleanupAfterStart, 3000); });
 
   // Development/testing only: PODIVERSE_SHOT=<file.png> saves a screenshot after loading and quits the program
   win.webContents.once('did-finish-load', () => {
@@ -1752,6 +1763,27 @@ app.whenReady().then(async () => {
   setInterval(autoRefreshTick, 60e3);
 });
 
+// Clean-up, 3 seconds after the window is shown (so that it does not delay the start - reading every podcast folder of the downloads
+// can take a while, e.g. in a synchronised or external folder): delete leftover partial downloads (.part, also in the podcast sub folders),
+// old chapter/transcript files, and long-unused preview shows (not subscribed, without saved/played/downloaded/queued episodes or episodes
+// in playlists; with the synchronisation on, unsubscribed shows are kept - their row records the unsubscription for the other devices)
+async function cleanupAfterStart() {
+  const fsp = fs.promises;
+  for (const d of [dirs.downloads, settings.downloadDir]) {
+    if (!d) continue;
+    try {
+      for (const f of await fsp.readdir(d, { withFileTypes: true })) {
+        if (f.isDirectory()) { for (const g of await fsp.readdir(path.join(d, f.name))) if (g.endsWith('.part') && !dl.active.size) await fsp.unlink(path.join(d, f.name, g)).catch(() => {}); }
+        else if (f.name.endsWith('.part') && !dl.active.size) await fsp.unlink(path.join(d, f.name)).catch(() => {});
+      }
+    } catch { /* folder missing */ }
+  }
+  if (!db) return;
+  X.cleanup();
+  run(`DELETE FROM shows WHERE subscribed=0 AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.show_id=shows.id AND
+       (e.saved=1 OR e.dl_state IS NOT NULL OR e.position>0 OR e.played=1 OR e.id IN (SELECT episode_id FROM queue) OR e.id IN (SELECT episode_id FROM playlist_items)))
+       AND last_refresh < ? AND (sub_ts = 0 OR ? = 0)`, Date.now() - 3600e3, settings.syncDir ? 1 : 0);
+}
 // Second program start: restore and focus the existing window
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
 // All windows closed: quit on Windows/Linux, keep running on macOS (convention)
