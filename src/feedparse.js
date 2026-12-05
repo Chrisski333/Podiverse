@@ -84,6 +84,14 @@ function pscChapters(it) {
   return chs.length ? chs : null;
 }
 
+// Shortens a text to at most 'max' characters at a word boundary (never inside a word) and marks the cut with ' […]'
+function clip(text, max) {
+  if (text.length <= max) return text;
+  let cut = text.slice(0, max - 4);
+  const sp = cut.search(/\s\S*$/);
+  if (sp > max / 2) cut = cut.slice(0, sp);
+  return cut.replace(/[\s,;:–—-]+$/, '') + ' […]';
+}
 // Duration from the feed in seconds: supports '3600', '3600.5' as well as 'MM:SS' and 'HH:MM:SS'
 function parseDuration(v) {
   const s = txt(v).trim();
@@ -307,7 +315,7 @@ function readFeed(doc) {
     episodes.push({
       guid,
       title: stripTags(txt(it.title)) || '(untitled)',
-      snippet: stripTags(desc).slice(0, 240),
+      snippet: clip(stripTags(desc), 240),
       description: desc.slice(0, 30000),
       pub: Number.isFinite(t) ? t : 0,
       duration: parseDuration(it['itunes:duration']),
@@ -331,7 +339,7 @@ function readFeed(doc) {
 // Fingerprint of a feed: SHA-1 of its text plus PARSER_VERSION. If a feed has the same fingerprint as at its last update, nothing in it
 // changed: main.js then skips parsing and writing it (most feeds do not change between two updates, and most servers do not support
 // conditional requests). PARSER_VERSION is raised whenever the reading of feeds changes, so that every feed is read anew once.
-const PARSER_VERSION = '2.0.1';
+const PARSER_VERSION = '2.0.2';
 const fingerprint = (xml) => crypto.createHash('sha1').update(PARSER_VERSION).update(xml).digest('hex');
 
 // OPML: collects all <outline> entries with a feed address (xmlUrl) - also from nested folders; the spelling of the attribute is handled

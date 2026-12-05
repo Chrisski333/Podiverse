@@ -34,7 +34,7 @@ npm run icon         # regenerate build/icon.png
 
 All three platforms can also be built on GitHub: the workflow `.github/workflows/build.yml` (Actions tab -> "Build" -> "Run workflow",
 or push a tag such as `v1.5.1`, or push to a `main-*` branch with `[build]` in the commit message) builds macOS (Apple silicon + Intel),
-Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v2.0.1`; building a version again
+Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v2.0.2`; building a version again
 replaces its files). Releases do not use the storage for Actions artifacts. The newest release is kept; older ones are deleted 7 days
 after a newer one appeared, at most 10 are kept (also daily, once the workflow is on the default branch).
 
@@ -81,7 +81,8 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   Up Next"); entries can be moved (drag and drop, or up, down, to the top through their menu) or removed, an own selection can be saved as a playlist, and the
   list can be cleared. The search field searches Up Next. (Up Next replaces the former view of the same name; the player button opens
   Now Playing.)
-- **Playlists**: own view with all playlists (picture of the first covers, number of episodes, length; right click: play, rename,
+- **Playlists**: own view with all playlists (picture: the cover of the podcast, or with several podcasts their covers side by side like
+  a folder on Android - up to 16, with more than 16 the first 15 and "…"; number of episodes, length; right click: play, rename,
   delete) and one view per playlist (play, rename, delete with confirmation, episodes moved by drag and drop or up/down/to the top and removed
   through their menu). Episodes are added through their menu or the details ("Add to playlist…": an existing playlist or a new one with the episode).
   Playing a playlist turns it into Up Next. Tables `playlists` / `playlist_items`; not synchronised between devices.
@@ -135,7 +136,14 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
 - **Downloads** for offline listening (own folder, 1-5 parallel downloads), optionally automatic for new episodes of a show.
   Every podcast gets its own sub folder named after it (characters that are not allowed in folder names are replaced by a space or removed);
   the "Downloads" view (running downloads first, then the downloaded episodes) can be filtered by podcast, language, category and played/unplayed (the last one only if both kinds exist) and sorted (default: newest download first).
-  With the setting "delete after playing" a download is removed when the episode is played to the end, or counts as played (at least 90 % played and less than 90 seconds left), or is marked as played; episodes marked "Keep permanently" in their menu (shown with a pin) and episodes that were already played when they were downloaded are kept
+  With the setting "delete after playing" a download is removed when the episode is played to the end, or counts as played (at least 90 % played and less than 90 seconds left), or is marked as played; episodes marked "Keep permanently" in their menu (shown with a pin) and episodes that were already played when they were downloaded are kept.
+  **Download rules** (settings, tab "Downloads"; `applyDlRules` in `src/main.js`): delete played downloads never, right after playing or
+  1-30 days after playing; keep only the newest N downloads per podcast (the info window of a podcast can set its own number, column
+  `shows.dl_keep_n`); storage limit in GB (above it played downloads are deleted, the longest played first; if that is not enough,
+  automatic downloads wait). Saved episodes, episodes marked "Keep permanently", episodes in "Up Next" and the episode in the player are
+  never deleted by the number per podcast or the limit. Automatic downloads can be limited to Wi-Fi/LAN (mobile data, tethering and
+  connections marked as metered in the system are detected in `src/netkind.js`) and to a time window; waiting episodes are kept in
+  `dl-pending.json` and load as soon as it is allowed (checked every minute)
 - **Show overview**: filter by language, category, publisher (several at once, including "Not specified" for podcasts without a
   publisher), last update and unplayed episodes; on a show page a click on the publisher or the category opens the overview filtered by it; sort by name or last update (default: name A-Z); right click on a show to refresh it,
   play/download its latest episode, edit its information (changes survive feed updates and can be reset to the feed values) or unsubscribe
@@ -173,12 +181,17 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   All - download progress on the taskbar button / Dock icon / launcher; the computer does not go to sleep while playing or downloading
 - **Unreadable feeds**: if a feed arrives but cannot be read, the "Add feed" window offers to save it to a file for analysis
 - **Settings** (gear at the top right), in four tabs: Interface (language, appearance system/light/dark, button color), Podcasts (update interval, period of "Latest episodes", update at startup, ask before unsubscribing,
-  Discover on/off, reset of hidden podcasts), Downloads (folder, parallel downloads, delete after playing), Other (skip distances, statistics)
+  Discover on/off, reset of hidden podcasts), Downloads (folder, parallel downloads, download rules), Other (skip distances, statistics)
 
 ## Performance with many podcasts
 
 - Lists and the show grid are **virtualised**: only visible rows exist in the DOM.
+- **Snippets** of the episode descriptions are only cut between words; a shortened text ends with " […]" (stored snippets at most
+  240 characters, the rows fit them to two lines, `fitSnippet` in `renderer/app.js`).
 - Episodes are loaded **page by page** from SQLite (indexes, `LIMIT/OFFSET`), never completely.
+- The **clean-up at the start** (leftover partial downloads, old chapter/transcript files, unused preview shows) runs in its own
+  process (`src/cleaner.js`, Electron utility process) in parallel to the opening of the window; the start times, including the end of
+  the clean-up, are written to `startup-times.json`.
 - Updating and subscribing run in a separate **update process** (`src/updater.js`, an Electron utility process next to the main
   process, with its own database connection): downloading, reading and writing feeds never block the program.
 - Feeds are parsed in a **worker thread** (main process) or in the update process, with 6 parallel requests and `If-None-Match`/`If-Modified-Since`; writes happen in one transaction.
@@ -203,6 +216,8 @@ Inside `Downloads/` (or the chosen download folder) the episodes are stored as `
 ```
 src/main.js        main process: window, IPC, downloads, statistics, OPML, protocols; hands out update jobs
 src/updater.js     update process: updates/subscribes podcasts (separate process)
+src/cleaner.js     clean-up process at the start (partial downloads, cache, preview shows)
+src/netkind.js     kind of the internet connection (Wi-Fi/LAN or metered) for the download rules
 src/podcastindex.js client of the Podcast Index directory (signed requests, search, trending)
 src/extras.js      chapters and transcripts: loading (with cache), reading (JSON, ID3, WebVTT, SRT, HTML)
 src/gpodder.js     synchronisation with podcast apps via the gpodder protocol (Nextcloud GPodder Sync, gpodder.net)

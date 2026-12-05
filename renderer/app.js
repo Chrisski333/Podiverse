@@ -60,7 +60,7 @@ const ICONS = {
   nowplaying: `<path ${S} d="M5 10v4M9 6v12M13 9v6M17 4v16M21 10v4"/>`,
   playlist: `<path ${S} d="M4 6h11M4 11h11M4 16h6"/><circle ${S} cx="16" cy="17" r="2.5"/><path ${S} d="M18.5 17V8l3-1"/>`,
   help: `<circle ${S} cx="12" cy="12" r="9"/><path ${S} d="M9.5 9.5a2.6 2.6 0 0 1 5 .9c0 1.7-2.5 2.2-2.5 3.9M12 17.3v.01"/>`,
-  output: `<path ${S} d="M6.3 17.2a8 8 0 1 1 11.4 0M8.8 14.6a4.5 4.5 0 1 1 6.4 0"/><path fill="currentColor" d="M12 13.5l4.2 6.5H7.8z"/>`,
+  output: `<rect ${S} x="5.5" y="2.5" width="13" height="19" rx="2.5"/><circle ${S} cx="12" cy="14.5" r="3.6"/><circle fill="currentColor" cx="12" cy="7.2" r="1.5"/>`,
   person: `<circle ${S} cx="12" cy="8" r="4"/><path ${S} d="M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6"/>`,
   link: `<path ${S} d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.2 1.2M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/>`,
   volume: `<path ${S} d="M4 9.5v5h4l5 4v-13l-5 4zM16.5 9a4 4 0 0 1 0 6"/>`,
@@ -175,7 +175,7 @@ function fmtClock(sec) {
   return (hh ? hh + ':' + String(mm).padStart(2, '0') : mm) + ':' + String(ss).padStart(2, '0');
 }
 // File size in MB or GB
-const fmtBytes = (b) => (b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFixed(0) + ' MB');
+const fmtBytes = (b) => (b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFixed(b < 1e7 && b > 0 ? 1 : 0) + ' MB');
 
 // Readable text of an error from the main process: Electron prefixes it with "Error invoking remote method '<channel>': Error: ",
 // which only matters to developers
@@ -447,6 +447,45 @@ function dlButton(e) {
   } else { b.title = t('ep.dl'); b.innerHTML = icon('download', 18); b.onclick = (ev) => { ev.stopPropagation(); api.dl.start(e.id); }; }
   return b;
 }
+// Snippets of the episode descriptions (episode rows): they are cut off only between words, and a shortened text ends with ' […]'.
+// The text is limited to two lines by CSS; after the layout the number of words that fit is searched (binary search), the result is kept
+// per width. Older snippets that the feed reader cut inside a word (before 2.0.2) lose the broken word.
+const fitCache = new Map(), fitQueue = new Set();
+let fitRaf = 0;
+function fitSnippet(el, text) {
+  let tx = String(text || '');
+  if (tx.length >= 240 && !/\[…\]$/.test(tx)) tx = tx.replace(/\s+\S*$/, '').replace(/[\s,;:–—-]+$/, '') + ' […]';
+  el._full = tx; el.textContent = tx;
+  if (tx) { fitQueue.add(el); if (!fitRaf) fitRaf = requestAnimationFrame(runFit); }
+  return el;
+}
+function runFit() {
+  fitRaf = 0;
+  const els = [...fitQueue]; fitQueue.clear();
+  for (const el of els) if (el.isConnected) fitOne(el);
+}
+function fitOne(el) {
+  const full = el._full, w = el.clientWidth;
+  if (!w) return;
+  const key = w + '|' + full, c = fitCache.get(key);
+  if (c !== undefined) { el.textContent = c; return; }
+  el.textContent = full;
+  const over = () => el.scrollHeight > el.clientHeight + 1;
+  let res = full;
+  if (over()) {
+    const words = full.replace(/\s*\[…\]$/, '').split(/\s+/);
+    const txt = (n) => words.slice(0, n).join(' ').replace(/[\s,;:–—-]+$/, '') + ' […]';
+    let lo = 0, hi = words.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; el.textContent = txt(mid); if (over()) hi = mid - 1; else lo = mid; }
+    res = lo ? txt(lo) : '';
+    el.textContent = res;
+  }
+  if (fitCache.size > 3000) fitCache.clear();
+  fitCache.set(key, res);
+}
+// the width of the rows changes with the window: fit the visible snippets again
+let fitResize = 0;
+window.addEventListener('resize', () => { clearTimeout(fitResize); fitResize = setTimeout(() => document.querySelectorAll('.ep .sn').forEach((el) => { if (el._full) { fitQueue.add(el); if (!fitRaf) fitRaf = requestAnimationFrame(runFit); } }), 150); });
 // Creates an episode row (cover, date, title, snippet, play button, progress, actions). If e is empty, a placeholder is
 // shown until the data arrives. The currently playing episode is highlighted.
 function episodeRow(e, i, opts = {}) {
@@ -462,7 +501,7 @@ function episodeRow(e, i, opts = {}) {
     h('div', { class: 'body' },
       h('div', { class: 'm' }, e.is_video ? '▣ ' : '', meta),
       h('div', { class: 'tt', onclick: () => openEpisode(e.id) }, e.title),
-      h('div', { class: 'sn' }, e.snippet || ''),
+      fitSnippet(h('div', { class: 'sn' }), e.snippet || ''),
       h('div', { class: 'ft' },
         h('button', { class: 'pill', onclick: () => playEpisode(e.id) }, ic(pi, 14), pl), prog)),
     h('div', { class: 'act' },
@@ -523,12 +562,20 @@ function episodeList(scope, { showName = true, empty, menu, reorder } = {}) {
 /* ================= Playlists ================= */
 // Number of episodes and length of a playlist ('12 episodes · 5 hrs 10 min')
 const playlistInfo = (p) => [t('info.epsCount', { n: p.n }), p.secs ? fmtDur(p.secs) : ''].filter(Boolean).join(' · ');
-// Picture of a playlist: the covers of its first four episodes (one cover if there are fewer), otherwise the placeholder with its icon
+// Picture of a playlist: with episodes of one podcast its cover; with several podcasts their covers side by side like the apps in a
+// folder on Android (2×2 up to 4 podcasts, 3×3 up to 9, 4×4 up to 16; with more than 16 the first 15 and a field with three dots);
+// an empty playlist shows the placeholder with its icon
 function playlistCover(p) {
-  const c = h('div', { class: 'cover pl-cover' + (p.covers.length >= 4 ? ' four' : '') });
-  if (p.covers.length >= 4) p.covers.slice(0, 4).forEach((u) => c.append(coverImg(u)));
-  else if (p.covers.length) c.append(coverImg(p.covers[0]));
-  else c.append(h('span', { class: 'pl-ph', html: icon('playlist', 40) }));
+  const covers = p.covers || [], n = covers.length + (p.more ? 1 : 0);
+  if (n <= 1) {
+    const c = h('div', { class: 'cover pl-cover' });
+    if (covers[0]) c.append(coverImg(covers[0])); else c.append(h('span', { class: 'pl-ph', html: icon('playlist', 40) }));
+    return c;
+  }
+  const g = n <= 4 ? 2 : n <= 9 ? 3 : 4;
+  const c = h('div', { class: 'cover pl-cover pl-grid g' + g });
+  for (const u of covers) c.append(h('div', { class: 'pl-c' }, u ? coverImg(u) : null));
+  if (p.more) c.append(h('div', { class: 'pl-c more', html: icon('more', 20) }));
   return c;
 }
 // Plays a playlist: its episodes become 'Up next' and the first one starts
@@ -637,7 +684,7 @@ function epMenu(e, x, y, extra) {
     { label: t('m.toPlaylist'), icon: 'playlist', run: () => playlistPicker(e, x, y) },
     '-',
     { label: e.saved ? t('m.unsave') : t('m.save'), icon: 'bookmark', run: async () => { await api.eps.setSaved(e.id, !e.saved); patchEpisode(e.id, { saved: e.saved ? 0 : 1 }); } },
-    ...(SET.autoDeleteDl && e.dl_state ? [{ label: e.dl_keep ? t('m.unkeep') : t('m.keep'), icon: 'pin', run: async () => { await api.eps.setKeep(e.id, !e.dl_keep); patchEpisode(e.id, { dl_keep: e.dl_keep ? 0 : 1 }); } }] : []),
+    ...(e.dl_state ? [{ label: e.dl_keep ? t('m.unkeep') : t('m.keep'), icon: 'pin', run: async () => { await api.eps.setKeep(e.id, !e.dl_keep); patchEpisode(e.id, { dl_keep: e.dl_keep ? 0 : 1 }); } }] : []),
     { label: e.played ? t('m.markUnplayed') : t('m.markPlayed'), icon: 'check', run: async () => { await api.eps.setPlayed(e.id, !e.played); patchEpisode(e.id, { played: e.played ? 0 : 1, position: 0 }); } },
     e.dl_state === 'done' ? { label: t('m.delDl'), icon: 'trash', run: () => api.dl.remove(e.id) } : { label: t('m.dl'), icon: 'download', run: () => api.dl.start(e.id) },
     '-',
@@ -2384,11 +2431,15 @@ async function openShowInfo(id) {
   const lang = h('select', { class: 'sel inp' }, [h('option', { value: '' }, t('info.langNone')), ...codes.map(([c, n]) => h('option', { value: c, ...(c === i.language ? { selected: '' } : {}) }, n))]);
   const auto = h('input', { type: 'checkbox', ...(i.auto_download ? { checked: '' } : {}) });
   const notif = h('input', { type: 'checkbox', ...(i.notify ? { checked: '' } : {}) });
+  // number of downloads kept for this podcast ('' = as in the settings)
+  const keepName = (n) => (n ? t('set.keepNewest', { n }) : t('set.keepAll'));
+  const keepN = h('select', { class: 'sel inp' }, [['', t('info.keepDefault', { v: keepName(SET.dlKeepN || 0) })], ...[0, ...DL_KEEP].map((n) => [String(n), keepName(n)])]
+    .map(([v, l]) => h('option', { value: v, ...(v === (i.dl_keep_n == null ? '' : String(i.dl_keep_n)) ? { selected: '' } : {}) }, l)));
   const fld = (label, ctl) => h('div', { class: 'fld' }, h('label', null, label), ctl);
   const ro = (label, text) => fld(label, h('div', { class: 'ro' }, text));
   // Save: sends the input to the main process and updates the display
   const save = async () => {
-    await api.shows.update(i.id, { title: name.value, author: pub.value, description: desc.value, copyright: copy.value, cats: cats.value.split(','), language: lang.value, auto_download: auto.checked, notify: notif.checked });
+    await api.shows.update(i.id, { title: name.value, author: pub.value, description: desc.value, copyright: copy.value, cats: cats.value.split(','), language: lang.value, auto_download: auto.checked, notify: notif.checked, dl_keep_n: keepN.value === '' ? null : +keepN.value });
     closeOverlay(); await loadShows(); updateBadges(); toast(t('info.saved'));
     if (state.route && ['shows', 'show'].includes(state.route.name)) rerender();
   };
@@ -2413,6 +2464,7 @@ async function openShowInfo(id) {
         SET.discoverOn !== false ? h('button', { class: 'btn sec sm', onclick: () => { closeOverlay(); go({ name: 'discover', q: i.title }); } }, ic('search', 14), t('info.findNew')) : null)) : null,
     h('label', { class: 'set-check' }, auto, t('info.auto')),
     i.subscribed ? h('label', { class: 'set-check' }, notif, t('info.notify')) : null,
+    i.subscribed ? h('div', { class: 'fld', style: 'margin-top:10px' }, h('label', null, t('info.keepN')), keepN) : null,
     h('div', { class: 'btns end' },
       // left: unsubscribe and (if there are manual changes) reset; right: cancel and save
       h('div', { class: 'btns-left' },
@@ -2532,7 +2584,7 @@ async function drawControlIcons() {
 }
 async function reportPlaying(newIcons) {
   if (newIcons || !controlIcons) controlIcons = (await drawControlIcons()) || controlIcons;
-  api.setPlaying({ playing: !!state.ep && !media.paused, hasEpisode: !!state.ep, icons: controlIcons });
+  api.setPlaying({ playing: !!state.ep && !media.paused, hasEpisode: !!state.ep, id: state.ep ? state.ep.id : 0, icons: controlIcons });
 }
 
 // Settings: SET mirrors the settings from the main process (settings.json); saveSetting() stores changes there
@@ -2660,7 +2712,7 @@ async function openSettings() {
       row(t('set.dirSource'), SET.piAvailable ? sel(SET.dirSource || 'both', [['both', t('set.dirBoth')], ['apple', 'Apple Podcasts'], ['pi', 'Podcast Index']], async (v) => { await saveSetting({ dirSource: v }); if (state.route && ['discover', 'home'].includes(state.route.name)) rerender(); })
         : h('span', { class: 'set-desc', style: 'margin:0' }, t('set.dirNoPi'))),
       hiddenN && (viewOn('discover') || (viewOn('home') && SET.recExternal !== false)) ? row(t('set.hidden', { n: hiddenN }), h('button', { class: 'btn sec sm', onclick: async () => { await api.discover.unblockAll(); openSettings(); } }, t('flt.reset'))) : null),
-    // Tab 'Downloads': download folder, parallel downloads, delete after playing
+    // Tab 'Downloads': download folder, parallel downloads, download rules (see dlRulesSection)
     panel('dl',
       row(t('set.dlDir'), h('div', { class: 'dirctl' },
         h('span', { class: 'dirp', title: SET.dlDirNow || '' }, SET.downloadDir || t('set.dlDefault')),
@@ -2671,7 +2723,7 @@ async function openSettings() {
         } }, t('set.dlChoose')),
         SET.downloadDir ? h('button', { class: 'btn sec sm', onclick: async () => { await saveSetting({ downloadDir: '' }); openSettings(); } }, t('flt.reset')) : null)),
       row(t('set.dlPar'), sel(SET.dlParallel, [1, 2, 3, 4, 5].map((n) => [n, String(n)]), (v) => saveSetting({ dlParallel: +v }))),
-      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.autoDeleteDl ? { checked: '' } : {}), onchange: (ev) => saveSetting({ autoDeleteDl: ev.target.checked }) }), t('set.autoDelete'))),
+      ...(await dlRulesSection(row, sel))),
     // Tab 'Notifications' (see the section 'Notifications'); each podcast can also be switched off in its info window
     panel('notify',
       ...[['notifyNew', 'set.notifyNew'], ['notifyDl', 'set.notifyDl'], ['notifyNext', 'set.notifyNext']].map(([k, key]) =>
@@ -2730,6 +2782,29 @@ outBtn.onclick = async () => {
   m.style.top = Math.max(8, r.top - m.getBoundingClientRect().height - 6) + 'px';
 };
 // Row 'Output device' of the settings: system default and the devices found; a chosen device that is not connected stays in the list (marked)
+// Download rules in the settings (see 'Download rules' in main.js): delete played downloads (never, at once, after days), number of
+// downloads per podcast, storage limit (with the used storage), and for automatic downloads: not over metered connections, only within
+// a time window. Below: how many automatic downloads wait and why.
+const DL_KEEP = [1, 2, 3, 5, 10, 20], DL_DAYS = [1, 3, 7, 14, 30], DL_GB = [1, 2, 5, 10, 20, 50, 100];
+async function dlRulesSection(row, sel) {
+  let st = { bytes: 0, pending: 0, block: '' };
+  try { st = await api.dl.rules(); } catch { /* older main process */ }
+  const delVal = !SET.autoDeleteDl ? 'never' : SET.autoDeleteDays ? String(SET.autoDeleteDays) : 'now';
+  const timeInp = (k) => h('input', { class: 'inp sm time', type: 'time', value: SET[k] || '', ...(SET.dlTimeOn ? {} : { disabled: '' }), onchange: (ev) => { if (ev.target.value) saveSetting({ [k]: ev.target.value }); } });
+  const chk = (k, label, onchange) => h('input', { type: 'checkbox', ...(SET[k] ? { checked: '' } : {}), onchange: onchange || ((ev) => saveSetting({ [k]: ev.target.checked })) });
+  return [
+    row(t('set.delPlayed'), sel(delVal, [['never', t('set.delNever')], ['now', t('set.delNow')], ...DL_DAYS.map((d) => [String(d), t('set.delDays', { n: d })])],
+      (v) => saveSetting(v === 'never' ? { autoDeleteDl: false } : { autoDeleteDl: true, autoDeleteDays: v === 'now' ? 0 : +v }))),
+    row(t('set.keepN'), sel(String(SET.dlKeepN || 0), [['0', t('set.keepAll')], ...DL_KEEP.map((n) => [String(n), t('set.keepNewest', { n })])], (v) => saveSetting({ dlKeepN: +v }))),
+    row(t('set.maxGB'), sel(String(SET.dlMaxGB || 0), [['0', t('set.noLimit')], ...DL_GB.map((n) => [String(n), n + ' GB'])], (v) => saveSetting({ dlMaxGB: +v }))),
+    h('div', { class: 'set-hint' }, t('set.usage', { u: fmtBytes(st.bytes) }) + (st.overLimit ? ' ' + t('set.overLimit') : '') + ' ' + t('set.rulesHint')),
+    h('h3', { class: 'set-h' }, t('set.autoDlHead')),
+    h('label', { class: 'set-check first' }, chk('dlNoMetered'), t('set.noMetered')),
+    h('div', { class: 'set-check time-row' }, chk('dlTimeOn', null, async (ev) => { await saveSetting({ dlTimeOn: ev.target.checked }); openSettings(); }),
+      h('span', null, t('set.timeFrom')), timeInp('dlFrom'), h('span', null, t('set.timeTo')), timeInp('dlTo')),
+    h('div', { class: 'set-hint' }, t('set.autoDlHint') + (st.pending ? ' ' + t('set.pending', { n: st.pending }) + (st.block ? ' (' + t('set.why.' + st.block) + ')' : '') : '')),
+  ];
+}
 function outputRow(row) {
   const s = h('select', { class: 'sel', onchange: async (ev) => {
     const v = ev.target.value, o = ev.target.selectedOptions[0];

@@ -25,6 +25,7 @@ const Home = require('./home');
 const Feeds = require('./feeds');
 const Extras = require('./extras');
 const PodcastIndex = require('./podcastindex');
+const { connectionKind } = require('./netkind');
 
 // Register the custom URL schemes (must happen before the 'ready' event):
 //   podiverse-media://  serves downloaded episodes (with Range support so that seeking works)
@@ -46,6 +47,11 @@ if (process.platform === 'win32') app.setAppUserModelId('app.podiverse.desktop')
 // start can be analysed (also the marks of the UI, see 'app:startup' in app.js)
 const T0 = Date.now(), startMarks = [];
 const mark = (name) => startMarks.push([name, Date.now() - T0]);
+let startUi = null; // marks of the UI
+function writeStartupTimes() {
+  const out = { version: app.getVersion(), platform: process.platform + ' ' + os.release(), arch: process.arch, at: new Date(T0).toISOString(), main: Object.fromEntries(startMarks), ui: startUi || {} };
+  try { fs.writeFileSync(path.join(app.getPath('userData'), 'startup-times.json'), JSON.stringify(out, null, 2)); } catch { /* not writable */ }
+}
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 
@@ -83,12 +89,18 @@ const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
 // gpService / gpServer / gpUser / gpPass = gpodder synchronisation ('' = off, 'nextcloud' or 'gpodder'; see gpodder.js) - the password is stored
 // encrypted with the key store of the system (safeStorage), see gpPassword
 // startView = view shown at program start (see START_VIEWS), bundleIcon = color of the custom icon set on the macOS app (see setAppIcon)
+// Download rules (see the section 'Download rules'): autoDeleteDays = played downloads are deleted this many days after playing (0 = at
+// once; only with autoDeleteDl), dlKeepN = per podcast only the newest N downloads are kept (0 = all; a podcast can have its own number),
+// dlMaxGB = storage limit of the downloads in GB (0 = none), dlNoMetered = automatic downloads not over mobile/tethering/metered
+// connections, dlTimeOn / dlFrom / dlTo = automatic downloads only between these times ('HH:MM'; may span midnight)
 const START_VIEWS = ['nowplaying', 'home', 'discover', 'shows', 'latest', 'playlists', 'saved', 'downloads'];
-const DEFAULTS = { startView: 'shows', bundleIcon: '', gpService: '', gpServer: '', gpUser: '', gpPass: '', syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, homeOn: true, recExternal: true, dirSource: 'both', notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
+// Allowed values of the download rules (days after playing, downloads per podcast, storage limit in GB)
+const DL_DAYS = [0, 1, 3, 7, 14, 30], DL_KEEP = [0, 1, 2, 3, 5, 10, 20], DL_GB = [0, 1, 2, 5, 10, 20, 50, 100];
+const DEFAULTS = { autoDeleteDays: 0, dlKeepN: 0, dlMaxGB: 0, dlNoMetered: false, dlTimeOn: false, dlFrom: '22:00', dlTo: '06:00', startView: 'shows', bundleIcon: '', gpService: '', gpServer: '', gpUser: '', gpPass: '', syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, homeOn: true, recExternal: true, dirSource: 'both', notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
 // Settings that are synchronised across devices if syncSettings is on. Not synchronised are the ones that belong to a device: folders
 // (downloads, synchronisation), parallel downloads (depends on the connection), the device id and the times of the last updates.
 const SYNCED_SETTINGS = ['lang', 'theme', 'accent', 'accentChosen', 'skipBack', 'skipFwd', 'interval', 'onStart', 'autoDeleteDl', 'discoverOn',
-  'latestRange', 'confirmUnsub', 'notifyNew', 'notifyDl', 'notifyNext', 'stats', 'updateCheck', 'homeOn', 'recExternal', 'dirSource', 'startView'];
+  'latestRange', 'confirmUnsub', 'notifyNew', 'notifyDl', 'notifyNext', 'stats', 'updateCheck', 'homeOn', 'recExternal', 'dirSource', 'startView', 'autoDeleteDays'];
 // Current settings in memory (saved to settings.json on every change)
 let settings = { ...DEFAULTS, setTs: {} };
 // Path of the settings file inside the data folder
@@ -136,6 +148,11 @@ function setSettings(p, save = true, opts = {}) {
   if (typeof p.homeOn === 'boolean') settings.homeOn = p.homeOn;
   if (typeof p.bundleIcon === 'string' && /^[a-z]{0,10}$/.test(p.bundleIcon)) settings.bundleIcon = p.bundleIcon;
   if (START_VIEWS.includes(p.startView)) settings.startView = p.startView;
+  if (DL_DAYS.includes(p.autoDeleteDays)) settings.autoDeleteDays = p.autoDeleteDays;
+  if (DL_KEEP.includes(p.dlKeepN)) settings.dlKeepN = p.dlKeepN;
+  if (DL_GB.includes(p.dlMaxGB)) settings.dlMaxGB = p.dlMaxGB;
+  for (const k of ['dlNoMetered', 'dlTimeOn']) if (typeof p[k] === 'boolean') settings[k] = p[k];
+  for (const k of ['dlFrom', 'dlTo']) if (typeof p[k] === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(p[k])) settings[k] = p[k];
   if (typeof p.recExternal === 'boolean') settings.recExternal = p.recExternal;
   if (['both', 'apple', 'pi'].includes(p.dirSource)) settings.dirSource = p.dirSource;
   if (['', 'nextcloud', 'gpodder'].includes(p.gpService)) settings.gpService = p.gpService;
@@ -162,7 +179,8 @@ function applyTheme() {
 }
 // Settings that are passed on to the UI (including the system languages for automatic language detection, and the program version)
 const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'teal', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn, latestRange: settings.latestRange, confirmUnsub: settings.confirmUnsub,
-  notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext, syncDir: settings.syncDir, syncSettings: settings.syncSettings, updateCheck: settings.updateCheck, homeOn: settings.homeOn, recExternal: settings.recExternal, startView: settings.startView, dirSource: settings.dirSource, piAvailable: PI.available(),
+  notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext, syncDir: settings.syncDir, syncSettings: settings.syncSettings, updateCheck: settings.updateCheck, homeOn: settings.homeOn, recExternal: settings.recExternal, startView: settings.startView, autoDeleteDays: settings.autoDeleteDays, dlKeepN: settings.dlKeepN, dlMaxGB: settings.dlMaxGB,
+  dlNoMetered: settings.dlNoMetered, dlTimeOn: settings.dlTimeOn, dlFrom: settings.dlFrom, dlTo: settings.dlTo, dirSource: settings.dirSource, piAvailable: PI.available(),
   gpService: settings.gpService, gpServer: settings.gpServer, gpUser: settings.gpUser, gpHasPass: !!settings.gpPass,
   systemLangs: [...app.getPreferredSystemLanguages(), app.getLocale()], version: app.getVersion() });
 // Start time of the program (for the delayed catch-up update)
@@ -303,7 +321,7 @@ function startUpdater() {
   updater.on('message', (m) => {
     if (m.id) { const j = upJobs.get(m.id); upJobs.delete(m.id); if (j) { if (m.error !== undefined) j.reject(new Error(m.error)); else j.resolve(m.result); } return; }
     if (m.event === 'progress' && upProgress) upProgress(m);
-    else if (m.event === 'autoDownload') m.ids.forEach((id) => dl.start(id));
+    else if (m.event === 'autoDownload') autoDownload(m.ids);
     else if (m.event === 'newEpisodes') queueNewEpisodes(m);
     else if (m.event === 'unreadable') rememberUnreadable(m.url, m.text);
     else if (m.event === 'syncStatus') { syncStatus = m.status; send('sync:status', syncStatus); }
@@ -608,9 +626,13 @@ function createPlaylist(name, ids) {
     return id;
   });
 }
-// Covers of the first four episodes (for the picture of a playlist)
-const playlistCovers = (id) => all(`SELECT COALESCE(e.image_url, s.image_url) AS img FROM playlist_items i JOIN episodes e ON e.id = i.episode_id JOIN shows s ON s.id = e.show_id
-  WHERE i.playlist_id = ? ORDER BY i.ord LIMIT 4`, id).map((r) => r.img).filter(Boolean);
+// Covers of the podcasts in a playlist (for its picture), in the order of their first episode in the list: at most 16; with more than
+// 16 podcasts the first 15 and more = true (the UI shows '…' as the 16th)
+function playlistCovers(id) {
+  const imgs = all(`SELECT COALESCE(s.image_url, MIN(e.image_url)) AS img, MIN(i.ord) AS o FROM playlist_items i JOIN episodes e ON e.id = i.episode_id
+    JOIN shows s ON s.id = e.show_id WHERE i.playlist_id = ? GROUP BY s.id ORDER BY o`, id).map((r) => r.img || '');
+  return imgs.length > 16 ? { covers: imgs.slice(0, 15), more: true } : { covers: imgs, more: false };
+}
 // Moves the entry with the episode 'epId' in an ordered table (queue or playlist_items of the playlist 'pid'): to = 'up' | 'down' | 'top' |
 // 'bottom' or the new index (drag and drop). The order is rewritten as 1, 2, 3, ... Returns true if something moved.
 function moveIn(table, ordCol, epCol, epId, to, pid) {
@@ -831,6 +853,7 @@ const dl = {
       // An episode that was already played when it is downloaded is kept (dl_keep = 1): it must not vanish by the automatic deletion
       db.prepare("UPDATE episodes SET dl_state='done', dl_path=?, dl_size=?, dl_at=?, dl_keep=CASE WHEN played=1 THEN 1 ELSE dl_keep END WHERE id=?").run(final, st.received, Date.now(), id);
       this.finish(id, 'done');
+      scheduleDlRules();
     } catch (e) {
       if (part) fs.promises.unlink(part).catch(() => {}).then(() => removeIfEmpty(path.dirname(part)));
       this.finish(id, st.ac.signal.aborted ? 'cancel' : 'error', String(e.message || e));
@@ -856,12 +879,95 @@ const dl = {
   },
 };
 
-// Deletes the download of an episode that has been played - but only if the setting 'delete after playing' is on, the episode is
-// downloaded and the user did not mark it to be kept (dl_keep).
+// Deletes the download of an episode that has been played - but only if the setting 'delete after playing' is on (at once; with a number
+// of days the download rules delete it later), the episode is downloaded and the user did not mark it to be kept (dl_keep).
 function autoDeleteAfterPlay(id) {
   if (!settings.autoDeleteDl) return;
+  if (settings.autoDeleteDays > 0) { scheduleDlRules(); return; } // (deleted later by the download rules)
   const ep = db.prepare('SELECT dl_state, dl_keep FROM episodes WHERE id=?').get(id);
   if (ep && ep.dl_state === 'done' && !ep.dl_keep) dl.remove(id);
+}
+
+/* ---------- Download rules ---------- */
+// Storage rules (applied after every finished download, after playing, when a setting changes and every 10 minutes):
+//   - played downloads are deleted autoDeleteDays days after playing (with 'delete after playing' on)
+//   - per podcast only the newest N downloads are kept (dlKeepN, or the podcast's own number shows.dl_keep_n)
+//   - storage limit (dlMaxGB): above it the played downloads are deleted, the longest played first; if that is not enough, automatic
+//     downloads wait until there is space again (downloads started by hand always run)
+// Never deleted by the rules: downloads marked 'keep' (dl_keep), the episode that is loaded in the player, and - for the number per
+// podcast and the storage limit - saved episodes and the ones in 'Up next'.
+// Automatic downloads (new episodes of podcasts with automatic downloads) also wait while the connection is metered (dlNoMetered) or the
+// time is outside the chosen window (dlTimeOn); waiting episodes are kept in dl-pending.json and start as soon as everything allows it
+// (checked every minute).
+let currentEp = 0, dlOverLimit = false, dlRulesTimer = null;
+function scheduleDlRules() { clearTimeout(dlRulesTimer); dlRulesTimer = setTimeout(() => { applyDlRules().catch(() => {}); }, 1500); }
+async function applyDlRules() {
+  if (!db) return;
+  const now = Date.now(), del = new Set();
+  const inQueue = new Set(all('SELECT episode_id AS id FROM queue').map((r) => r.id));
+  if (settings.autoDeleteDl && settings.autoDeleteDays > 0) {
+    all("SELECT id FROM episodes WHERE dl_state='done' AND played=1 AND dl_keep=0 AND played_ts > 0 AND played_ts < ?", now - settings.autoDeleteDays * 864e5)
+      .forEach((r) => { if (r.id !== currentEp) del.add(r.id); });
+  }
+  const rows = all(`SELECT e.id, e.show_id, e.saved, e.dl_keep, e.dl_size, e.played, e.played_ts, COALESCE(s.dl_keep_n, ?) AS n FROM episodes e
+    JOIN shows s ON s.id = e.show_id WHERE e.dl_state='done' ORDER BY e.show_id, e.pub_date DESC, e.id DESC`, settings.dlKeepN);
+  const kept = (r) => r.dl_keep || r.saved || r.id === currentEp || inQueue.has(r.id);
+  let show = null, rank = 0;
+  for (const r of rows) {
+    if (r.show_id !== show) { show = r.show_id; rank = 0; }
+    rank++;
+    if (r.n > 0 && rank > r.n && !kept(r)) del.add(r.id);
+  }
+  dlOverLimit = false;
+  if (settings.dlMaxGB > 0) {
+    const limit = settings.dlMaxGB * 1e9;
+    let total = rows.reduce((a, r) => a + (del.has(r.id) ? 0 : r.dl_size || 0), 0);
+    for (const r of rows.filter((x) => x.played && !del.has(x.id) && !kept(x)).sort((a, b) => a.played_ts - b.played_ts)) {
+      if (total <= limit) break;
+      del.add(r.id); total -= r.dl_size || 0;
+    }
+    dlOverLimit = total > limit;
+  }
+  for (const id of del) if (!dl.active.has(id)) dl.remove(id);
+  if (!dlOverLimit) pumpPending();
+}
+// Automatic downloads that wait (see above)
+const pendingFile = () => path.join(app.getPath('userData'), 'dl-pending.json');
+let dlPending = null;
+function pendingIds() {
+  if (!dlPending) { try { dlPending = new Set(JSON.parse(fs.readFileSync(pendingFile(), 'utf8')).filter(Number.isInteger)); } catch { dlPending = new Set(); } }
+  return dlPending;
+}
+function savePending() { try { fs.writeFileSync(pendingFile(), JSON.stringify([...pendingIds()].slice(-300))); } catch { /* not writable */ } }
+// Minutes of the day of 'HH:MM'
+const minutes = (hm) => { const [a, b] = hm.split(':').map(Number); return a * 60 + b; };
+function inDlWindow(d = new Date()) {
+  if (!settings.dlTimeOn) return true;
+  const m = d.getHours() * 60 + d.getMinutes(), from = minutes(settings.dlFrom), to = minutes(settings.dlTo);
+  return from === to || (from < to ? m >= from && m < to : m >= from || m < to);
+}
+// Why automatic downloads wait right now: 'time', 'limit', 'metered' or '' (they may run)
+async function autoDlBlock() {
+  if (!inDlWindow()) return 'time';
+  if (dlOverLimit) return 'limit';
+  if (settings.dlNoMetered && (await connectionKind()) === 'metered') return 'metered';
+  return '';
+}
+function autoDownload(ids) {
+  const p = pendingIds();
+  for (const id of ids) if (Number.isInteger(id)) p.add(id);
+  savePending(); pumpPending();
+}
+let pumping = false;
+async function pumpPending() {
+  const p = pendingIds();
+  if (pumping || !p.size || !db) return;
+  pumping = true;
+  try {
+    if (await autoDlBlock()) return;
+    for (const id of [...p]) { p.delete(id); dl.start(id); }
+    savePending();
+  } finally { pumping = false; }
 }
 
 // Search and charts via the public iTunes Search API (no sign-in needed)
@@ -1312,7 +1418,7 @@ function registerIpc() {
     return { id: s.id, title: s.title, author: s.author || '', description: s.description || '', copyright: s.copyright || '', feed_url: s.feed_url, image_url: s.image_url,
       language: s.language || '', cats: catsOf(s), auto_download: s.auto_download, added_at: s.added_at, last_refresh: s.last_refresh, edited: Object.keys(parseEdits(s.user_edits)).length > 0, ep_count: c.n, unplayed: c.u || 0, latest: c.latest || 0,
       // update state: last successful update (last_refresh), failed attempts since then, last error and whether the show is permanently unreachable
-      subscribed: s.subscribed, notify: s.notify, fail_count: s.fail_count, first_fail: s.first_fail, last_error: s.last_error || '', dead: isDead(s) };
+      subscribed: s.subscribed, notify: s.notify, dl_keep_n: s.dl_keep_n ?? null, fail_count: s.fail_count, first_fail: s.first_fail, last_error: s.last_error || '', dead: isDead(s) };
   });
   // Discard manual changes: reload the feed and take over its values (if that fails, nothing is changed)
   handle('shows:resetInfo', async (id) => { const r = await updaterCall('reset', { show: id }); dataChanged(); return r; });
@@ -1337,6 +1443,7 @@ function registerIpc() {
     }
     if (typeof p.auto_download === 'boolean') set.auto_download = p.auto_download ? 1 : 0;
     if (typeof p.notify === 'boolean') set.notify = p.notify ? 1 : 0;
+    if (p.dl_keep_n === null || DL_KEEP.includes(p.dl_keep_n)) { set.dl_keep_n = p.dl_keep_n; scheduleDlRules(); }
     set.user_edits = JSON.stringify(ed);
     const cols = Object.keys(set);
     run(`UPDATE shows SET ${cols.map((c) => c + '=?').join(', ')} WHERE id=?`, ...cols.map((c) => set[c]), id);
@@ -1485,11 +1592,11 @@ function registerIpc() {
   // Playlists (see the tables playlists / playlist_items in db.js)
   handle('playlists:list', () => all(`SELECT p.id, p.name, p.updated_at, COUNT(i.episode_id) AS n, COALESCE(SUM(e.duration), 0) AS secs
       FROM playlists p LEFT JOIN playlist_items i ON i.playlist_id = p.id LEFT JOIN episodes e ON e.id = i.episode_id GROUP BY p.id ORDER BY p.name COLLATE NOCASE`)
-    .map((p) => ({ ...p, covers: playlistCovers(p.id) })));
+    .map((p) => ({ ...p, ...playlistCovers(p.id) })));
   handle('playlists:get', (id) => {
     const p = get(`SELECT p.id, p.name, COUNT(i.episode_id) AS n, COALESCE(SUM(e.duration), 0) AS secs FROM playlists p LEFT JOIN playlist_items i ON i.playlist_id = p.id
       LEFT JOIN episodes e ON e.id = i.episode_id WHERE p.id = ? GROUP BY p.id`, id);
-    return p ? { ...p, covers: playlistCovers(p.id) } : null;
+    return p ? { ...p, ...playlistCovers(p.id) } : null;
   });
   handle('playlists:create', (name, ids) => { const id = createPlaylist(name, Array.isArray(ids) ? ids : []); dataChanged(); return id; });
   handle('playlists:rename', (id, name) => { run('UPDATE playlists SET name=?, updated_at=? WHERE id=?', cleanName(name), Date.now(), id); dataChanged(); });
@@ -1634,6 +1741,7 @@ function registerIpc() {
   ipcMain.handle('app:playing', (_e, d) => {
     if (!d || typeof d !== 'object') return;
     playing = !!d.playing; keepAwake();
+    if (Number.isInteger(d.id)) currentEp = d.id; // (protected from the download rules)
     const icons = d.icons && typeof d.icons === 'object' ? Object.fromEntries(['back', 'play', 'pause', 'fwd'].filter((k) => /^data:image\/png;base64,/.test(d.icons[k] || '')).map((k) => [k, d.icons[k]])) : null;
     updateControls({ playing, hasEpisode: !!d.hasEpisode, ...(icons && Object.keys(icons).length === 4 ? { icons } : {}) });
   });
@@ -1641,16 +1749,22 @@ function registerIpc() {
   ipcMain.handle('app:icon', (_e, dataUrl, accent) => setAppIcon(dataUrl, accent));
   // Start-up times of the UI (ms since the main process began): written together with the own marks to startup-times.json
   ipcMain.handle('app:startup', (_e, ui) => {
-    const out = { version: app.getVersion(), platform: process.platform + ' ' + os.release(), arch: process.arch, at: new Date().toISOString(),
-      main: Object.fromEntries(startMarks), ui: Object.fromEntries((Array.isArray(ui) ? ui : []).filter((m) => Array.isArray(m) && typeof m[0] === 'string' && Number.isFinite(m[1])).map(([n, t]) => [n.slice(0, 40), Math.round(t - T0)])) };
-    try { fs.writeFileSync(path.join(app.getPath('userData'), 'startup-times.json'), JSON.stringify(out, null, 2)); } catch { /* not writable */ }
+    startUi = Object.fromEntries((Array.isArray(ui) ? ui : []).filter((m) => Array.isArray(m) && typeof m[0] === 'string' && Number.isFinite(m[1])).map(([n, t]) => [n.slice(0, 40), Math.round(t - T0)]));
+    writeStartupTimes();
   });
   // Brings the window to the front (click on a notification)
   ipcMain.handle('app:show', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
   ipcMain.handle('title:set', (_e, s) => { if (win && !win.isDestroyed()) win.setTitle(String(s || 'Podiverse').slice(0, 300)); });
   // Read/change settings. After a change the color scheme and download parallelism are applied immediately.
   ipcMain.handle('settings:get', () => publicSettings());
-  ipcMain.handle('settings:set', (_e, p) => { setSettings(p || {}); applyTheme(); dl.limit.pump(); return publicSettings(); });
+  ipcMain.handle('settings:set', (_e, p) => {
+    setSettings(p || {}); applyTheme(); dl.limit.pump();
+    if (Object.keys(p || {}).some((k) => /^(dl|autoDelete)/.test(k))) scheduleDlRules();
+    return publicSettings();
+  });
+  // State of the download rules for the settings: used storage, whether the limit is reached, waiting automatic downloads and why
+  ipcMain.handle('dl:rules', async () => ({ bytes: (get("SELECT COALESCE(SUM(dl_size),0) AS b FROM episodes WHERE dl_state='done'") || {}).b || 0,
+    overLimit: dlOverLimit, pending: pendingIds().size, block: pendingIds().size ? await autoDlBlock() : '', net: await connectionKind() }));
   // Choose the download folder via the system dialog; the folder must be writable
   ipcMain.handle('settings:pickDir', async (_e, title) => {
     const r = await dialog.showOpenDialog(win, { title: String(title || ''), defaultPath: dlDir(), properties: ['openDirectory', 'createDirectory'] });
@@ -1741,7 +1855,8 @@ app.whenReady().then(async () => {
   else Menu.setApplicationMenu(null);
   createWindow();
   mark('window created');
-  win.once('ready-to-show', () => { mark('window shown'); setTimeout(cleanupAfterStart, 3000); });
+  win.once('ready-to-show', () => mark('window shown'));
+  startCleaner();
 
   // Development/testing only: PODIVERSE_SHOT=<file.png> saves a screenshot after loading and quits the program
   win.webContents.once('did-finish-load', () => {
@@ -1761,28 +1876,20 @@ app.whenReady().then(async () => {
   // The synchronisation starts together with it (it runs in the update process)
   setTimeout(() => { if (settings.syncDir) syncConfigure(); if (gpCfg()) updaterCall('gpConfig', { cfg: gpCfg() }).catch(() => {}); }, 2000);
   setInterval(autoRefreshTick, 60e3);
+  // Download rules: 20 seconds after the start and every 10 minutes; waiting automatic downloads are checked every minute
+  setTimeout(() => applyDlRules().catch(() => {}), 20000); setInterval(() => applyDlRules().catch(() => {}), 600e3);
+  setInterval(pumpPending, 60e3);
 });
 
-// Clean-up, 3 seconds after the window is shown (so that it does not delay the start - reading every podcast folder of the downloads
-// can take a while, e.g. in a synchronised or external folder): delete leftover partial downloads (.part, also in the podcast sub folders),
-// old chapter/transcript files, and long-unused preview shows (not subscribed, without saved/played/downloaded/queued episodes or episodes
-// in playlists; with the synchronisation on, unsubscribed shows are kept - their row records the unsubscription for the other devices)
-async function cleanupAfterStart() {
-  const fsp = fs.promises;
-  for (const d of [dirs.downloads, settings.downloadDir]) {
-    if (!d) continue;
-    try {
-      for (const f of await fsp.readdir(d, { withFileTypes: true })) {
-        if (f.isDirectory()) { for (const g of await fsp.readdir(path.join(d, f.name))) if (g.endsWith('.part') && !dl.active.size) await fsp.unlink(path.join(d, f.name, g)).catch(() => {}); }
-        else if (f.name.endsWith('.part') && !dl.active.size) await fsp.unlink(path.join(d, f.name)).catch(() => {});
-      }
-    } catch { /* folder missing */ }
-  }
-  if (!db) return;
-  X.cleanup();
-  run(`DELETE FROM shows WHERE subscribed=0 AND NOT EXISTS (SELECT 1 FROM episodes e WHERE e.show_id=shows.id AND
-       (e.saved=1 OR e.dl_state IS NOT NULL OR e.position>0 OR e.played=1 OR e.id IN (SELECT episode_id FROM queue) OR e.id IN (SELECT episode_id FROM playlist_items)))
-       AND last_refresh < ? AND (sub_ts = 0 OR ? = 0)`, Date.now() - 3600e3, settings.syncDir ? 1 : 0);
+// Clean-up at the start: runs in its own process (cleaner.js, an Electron utility process) in parallel to the opening of the window, so
+// that it delays neither the window nor the UI - deleting leftover partial downloads, old chapter/transcript files and unused preview
+// shows. Its duration is noted in the start times ('cleanup done').
+function startCleaner() {
+  try {
+    const c = utilityProcess.fork(path.join(__dirname, 'cleaner.js'), [], { serviceName: 'Podiverse Cleanup' });
+    c.once('message', (m) => { mark(m && m.done ? 'cleanup done' : 'cleanup failed'); if (startUi) writeStartupTimes(); });
+    c.postMessage({ db: path.join(app.getPath('userData'), 'podiverse.db'), dirs: [dirs.downloads, settings.downloadDir], started: T0, syncOn: !!settings.syncDir });
+  } catch (e) { console.warn('cleanup:', e.message); }
 }
 // Second program start: restore and focus the existing window
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });

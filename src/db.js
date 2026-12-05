@@ -213,7 +213,7 @@ function open(file) {
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32000; PRAGMA busy_timeout=5000;');
   db.exec(SCHEMA);
   // Columns added by later versions are added to database files of earlier versions: dl_keep (1.4), the update failure columns (1.5.3),
-  // feed_hash (1.6.2), notify (1.6.3)
+  // feed_hash (1.6.2), notify (1.6.3), dl_keep_n (2.0.2: own number of downloads kept for a podcast, NULL = the setting dlKeepN)
   const addCols = (table, cols) => {
     const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
     for (const [name, def] of cols) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
@@ -222,7 +222,7 @@ function open(file) {
   // [{ start, title, url, img }]), transcripts = transcript files (JSON [{ url, type, lang, rel }]) - see extras.js
   addCols('episodes', [['dl_keep', 'INTEGER NOT NULL DEFAULT 0'], ['chapters_url', 'TEXT'], ['chapters_inline', 'TEXT'], ['transcripts', 'TEXT']]);
   addCols('shows', [['fail_count', 'INTEGER NOT NULL DEFAULT 0'], ['first_fail', 'INTEGER'], ['last_fail', 'INTEGER'], ['last_error', 'TEXT'], ['fail_perm', 'INTEGER NOT NULL DEFAULT 0'],
-    ['feed_hash', 'TEXT'], ['notify', 'INTEGER NOT NULL DEFAULT 1']]);
+    ['feed_hash', 'TEXT'], ['notify', 'INTEGER NOT NULL DEFAULT 1'], ['dl_keep_n', 'INTEGER']]);
   // Time stamps of the synchronisation (see SYNC_FIELDS). Values that already differ from the default get a time stamp when the columns are added
   // (the time of the last playback or of saving where known, otherwise now), so that they count as changes for the other devices.
   const syncNew = !new Set(db.prepare('PRAGMA table_info(episodes)').all().map((c) => c.name)).has('pos_ts');

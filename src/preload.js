@@ -26,7 +26,7 @@ contextBridge.exposeInMainWorld('podiverse', {
   queue: { ids: inv('queue:ids'), add: inv('queue:add'), remove: inv('queue:remove'), clear: inv('queue:clear'), pop: inv('queue:pop'), move: inv('queue:move'), source: inv('queue:source'), saveAs: inv('queue:saveAs') },
   playlists: { list: inv('playlists:list'), get: inv('playlists:get'), create: inv('playlists:create'), rename: inv('playlists:rename'), delete: inv('playlists:delete'),
     add: inv('playlists:add'), remove: inv('playlists:remove'), move: inv('playlists:move'), play: inv('playlists:play') },
-  dl: { start: inv('dl:start'), cancel: inv('dl:cancel'), remove: inv('dl:remove'), active: inv('dl:active'), openFolder: inv('dl:openFolder'), shows: inv('dl:shows'), playedCounts: inv('dl:playedCounts'), afterPlayed: inv('dl:afterPlayed'), usage: inv('dl:usage') },
+  dl: { start: inv('dl:start'), cancel: inv('dl:cancel'), remove: inv('dl:remove'), active: inv('dl:active'), openFolder: inv('dl:openFolder'), shows: inv('dl:shows'), playedCounts: inv('dl:playedCounts'), afterPlayed: inv('dl:afterPlayed'), usage: inv('dl:usage'), rules: inv('dl:rules') },
   opml: { pick: inv('opml:pick'), analyze: inv('opml:analyze'), retry: inv('opml:retry'), cancel: inv('opml:cancel'), run: inv('opml:run'), export: inv('opml:export') },
   discover: { block: inv('discover:block'), blockedCount: inv('discover:blockedCount'), unblockAll: inv('discover:unblockAll') },
   stats: { add: inv('stats:add'), get: inv('stats:get') },
