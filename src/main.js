@@ -69,7 +69,8 @@ function afterUi(fn) { if (startUi) fn(); else uiReady.push(fn); }
 function uiIsReady() { while (uiReady.length) { try { uiReady.shift()(); } catch (e) { console.warn(e); } } }
 setTimeout(() => { if (!startUi) { startUi = startUi || {}; uiIsReady(); } }, 15000);
 function writeStartupTimes() {
-  const out = { version: app.getVersion(), platform: process.platform + ' ' + os.release(), arch: process.arch, at: new Date(T0).toISOString(), main: Object.fromEntries(startMarks), ui: startUi || {} };
+  // (rosetta: the Intel version runs on a Mac with Apple silicon - translated, which makes every start and everything else much slower)
+  const out = { version: app.getVersion(), platform: process.platform + ' ' + os.release(), arch: process.arch, rosetta: !!app.runningUnderARM64Translation, at: new Date(T0).toISOString(), main: Object.fromEntries(startMarks), ui: startUi || {} };
   try { fs.writeFileSync(path.join(app.getPath('userData'), 'startup-times.json'), JSON.stringify(out, null, 2)); } catch { /* not writable */ }
 }
 const gotLock = app.requestSingleInstanceLock();
@@ -113,14 +114,15 @@ const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
 // once; only with autoDeleteDl), dlKeepN = per podcast only the newest N downloads are kept (0 = all; a podcast can have its own number),
 // dlMaxGB = storage limit of the downloads in GB (0 = none), dlNoMetered = automatic downloads not over mobile/tethering/metered
 // connections, dlTimeOn / dlFrom / dlTo = automatic downloads only between these times ('HH:MM'; may span midnight)
-const START_VIEWS = ['nowplaying', 'home', 'discover', 'shows', 'latest', 'playlists', 'saved', 'downloads'];
+const START_VIEWS = ['nowplaying', 'home', 'discover', 'shows', 'latest', 'playlists', 'saved', 'downloads', 'history'];
 // Allowed values of the download rules (days after playing, downloads per podcast, storage limit in GB)
 const DL_DAYS = [0, 1, 3, 7, 14, 30], DL_KEEP = [0, 1, 2, 3, 5, 10, 20], DL_GB = [0, 1, 2, 5, 10, 20, 50, 100];
-const DEFAULTS = { autoDeleteDays: 0, dlKeepN: 0, dlMaxGB: 0, dlNoMetered: false, dlTimeOn: false, dlFrom: '22:00', dlTo: '06:00', startView: 'shows', bundleIcon: '', gpService: '', gpServer: '', gpUser: '', gpPass: '', syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, homeOn: true, recExternal: true, dirSource: 'both', notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0 };
+const DEFAULTS = { autoDeleteDays: 0, dlKeepN: 0, dlMaxGB: 0, dlNoMetered: false, dlTimeOn: false, dlFrom: '22:00', dlTo: '06:00', startView: 'shows', bundleIcon: '', gpService: '', gpServer: '', gpUser: '', gpPass: '', syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, homeOn: true, recExternal: true, dirSource: 'both', notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0, historyOn: true, histClear: 0, reviewHide: 0, snipV: 0 };
 // Settings that are synchronised across devices if syncSettings is on. Not synchronised are the ones that belong to a device: folders
 // (downloads, synchronisation), parallel downloads (depends on the connection), the device id and the times of the last updates.
 const SYNCED_SETTINGS = ['lang', 'theme', 'accent', 'accentChosen', 'skipBack', 'skipFwd', 'interval', 'onStart', 'autoDeleteDl', 'discoverOn',
-  'latestRange', 'confirmUnsub', 'notifyNew', 'notifyDl', 'notifyNext', 'stats', 'updateCheck', 'homeOn', 'recExternal', 'dirSource', 'startView', 'autoDeleteDays'];
+  'latestRange', 'confirmUnsub', 'notifyNew', 'notifyDl', 'notifyNext', 'stats', 'updateCheck', 'homeOn', 'recExternal', 'dirSource', 'startView', 'autoDeleteDays',
+  'historyOn', 'histClear', 'reviewHide'];
 // Current settings in memory (saved to settings.json on every change)
 let settings = { ...DEFAULTS, setTs: {} };
 // Path of the settings file inside the data folder
@@ -166,6 +168,10 @@ function setSettings(p, save = true, opts = {}) {
   if (typeof p.syncSettings === 'boolean') settings.syncSettings = p.syncSettings;
   if (typeof p.updateCheck === 'boolean') settings.updateCheck = p.updateCheck;
   if (typeof p.homeOn === 'boolean') settings.homeOn = p.homeOn;
+  // 'History' view on/off, the time the history was cleared (episodes heard before are not listed), the year whose review was hidden
+  if (typeof p.historyOn === 'boolean') settings.historyOn = p.historyOn;
+  if (Number.isFinite(p.histClear) && p.histClear >= 0) settings.histClear = p.histClear;
+  if (Number.isInteger(p.reviewHide) && p.reviewHide >= 0 && p.reviewHide < 10000) settings.reviewHide = p.reviewHide;
   if (typeof p.bundleIcon === 'string' && /^[a-z]{0,10}$/.test(p.bundleIcon)) settings.bundleIcon = p.bundleIcon;
   if (START_VIEWS.includes(p.startView)) settings.startView = p.startView;
   if (DL_DAYS.includes(p.autoDeleteDays)) settings.autoDeleteDays = p.autoDeleteDays;
@@ -180,6 +186,8 @@ function setSettings(p, save = true, opts = {}) {
   if (typeof p.gpUser === 'string' && p.gpUser.length < 200) settings.gpUser = p.gpUser.trim();
   if (typeof p.gpPass === 'string' && p.gpPass.length < 4000) settings.gpPass = p.gpPass;
   if (Number.isFinite(p.updateLast)) settings.updateLast = p.updateLast;
+  // (2 = the snippets were made longer once, see resnipAll in cleaner.js)
+  if (Number.isInteger(p.snipV)) settings.snipV = p.snipV;
   const changed = SYNCED_SETTINGS.filter((k) => settings[k] !== before[k]);
   for (const k of changed) settings.setTs[k] = opts.ts && Number.isFinite(opts.ts[k]) ? opts.ts[k] : Date.now();
   if (save && (changed.length || settings.syncSettings !== syncWas)) syncPushSettings();
@@ -201,6 +209,7 @@ function applyTheme() {
 const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'teal', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn, latestRange: settings.latestRange, confirmUnsub: settings.confirmUnsub,
   notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext, syncDir: settings.syncDir, syncSettings: settings.syncSettings, updateCheck: settings.updateCheck, homeOn: settings.homeOn, recExternal: settings.recExternal, startView: settings.startView, autoDeleteDays: settings.autoDeleteDays, dlKeepN: settings.dlKeepN, dlMaxGB: settings.dlMaxGB,
   dlNoMetered: settings.dlNoMetered, dlTimeOn: settings.dlTimeOn, dlFrom: settings.dlFrom, dlTo: settings.dlTo, dirSource: settings.dirSource, piAvailable: PI.available(),
+  historyOn: settings.historyOn, reviewHide: settings.reviewHide, rosetta: !!app.runningUnderARM64Translation,
   gpService: settings.gpService, gpServer: settings.gpServer, gpUser: settings.gpUser, gpHasPass: !!settings.gpPass,
   systemLangs: [...app.getPreferredSystemLanguages(), app.getLocale()], version: app.getVersion() });
 // Start time of the program (for the delayed catch-up update)
@@ -1211,17 +1220,18 @@ const MENU_EN = {
   about: 'About Podiverse', settings: 'Settings…', hide: 'Hide Podiverse', hideOthers: 'Hide Others', showAll: 'Show All', quit: 'Quit Podiverse',
   file: 'File', addFeed: 'Add Feed…', import: 'Import OPML…', export: 'Export OPML…', refresh: 'Refresh All', close: 'Close Window',
   edit: 'Edit', undo: 'Undo', redo: 'Redo', cut: 'Cut', copy: 'Copy', paste: 'Paste', selectAll: 'Select All',
-  view: 'View', nowplaying: 'Now Playing', home: 'Recommendations', discover: 'Discover', shows: 'Shows', latest: 'Latest Episodes', playlists: 'Playlists', saved: 'Saved', downloads: 'Downloads',
+  view: 'View', nowplaying: 'Now Playing', home: 'Recommendations', discover: 'Discover', shows: 'Shows', latest: 'Latest Episodes', playlists: 'Playlists', saved: 'Saved', downloads: 'Downloads', history: 'History', review: 'Year in Review',
   search: 'Search', stats: 'Statistics', fullscreen: 'Enter Full Screen',
   playback: 'Playback', playPause: 'Play/Pause', back: 'Skip Back', fwd: 'Skip Forward',
   window: 'Window', minimize: 'Minimize', zoom: 'Zoom', front: 'Bring All to Front', help: 'Help', helpItem: 'Podiverse Help',
 };
-let menuState = { labels: MENU_EN, discoverOn: true, homeOn: true, stats: true };
+let menuState = { labels: MENU_EN, discoverOn: true, homeOn: true, historyOn: true, stats: true, review: false };
 function buildMacMenu(update) {
   menuState = { ...menuState, ...update, labels: { ...MENU_EN, ...((update && update.labels) || menuState.labels) } };
   const L = menuState.labels;
   const cmd = (c) => () => send('menu:cmd', c);
-  const views = ['nowplaying', 'home', 'discover', 'shows', 'latest', 'playlists', 'saved', 'downloads'].filter((v) => (v !== 'discover' || menuState.discoverOn) && (v !== 'home' || menuState.homeOn));
+  const views = ['nowplaying', 'home', 'discover', 'shows', 'latest', 'playlists', 'saved', 'downloads', 'history']
+    .filter((v) => (v !== 'discover' || menuState.discoverOn) && (v !== 'home' || menuState.homeOn) && (v !== 'history' || menuState.historyOn));
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Podiverse', submenu: [
       // (own window of the UI instead of the standard panel: it shows the icon in the chosen color)
@@ -1243,7 +1253,9 @@ function buildMacMenu(update) {
     { label: L.view, submenu: [
       ...views.map((v, i) => ({ label: L[v], accelerator: 'CmdOrCtrl+' + (i + 1), click: cmd('nav:' + v) })), { type: 'separator' },
       { label: L.search, accelerator: 'CmdOrCtrl+F', click: cmd('search') },
-      ...(menuState.stats ? [{ label: L.stats, click: cmd('stats') }] : []), { type: 'separator' },
+      ...(menuState.stats ? [{ label: L.stats, click: cmd('stats') }] : []),
+      // (the review of the year only from 15 December to 15 January, see reviewYear in app.js)
+      ...(menuState.stats && menuState.review ? [{ label: L.review, click: cmd('nav:review') }] : []), { type: 'separator' },
       { role: 'togglefullscreen', label: L.fullscreen },
     ] },
     { label: L.playback, submenu: [
@@ -1363,6 +1375,8 @@ async function analyzeImport(session) {
 // The 'Latest episodes' view only shows the episodes of the period chosen in the settings: adds sc.since (earliest publication date in ms,
 // 0 = no limit). Computed here and not in the UI so that 'since the last update' always uses the current update time.
 function withSince(sc) {
+  // 'History': only what was heard after the history was last cleared
+  if (sc && sc.kind === 'history') return { ...sc, after: settings.histClear || 0 };
   if (!sc || sc.kind !== 'latest') return sc;
   const ms = LATEST_RANGES[settings.latestRange];
   return { ...sc, since: ms === -1 ? settings.prevRefresh : ms ? Date.now() - ms : 0 };
@@ -1510,6 +1524,49 @@ function registerIpc() {
       topShows: byShow.slice(0, 5).map((r) => ({ id: r.id, title: r.title || r.st || '?', seconds: r.secs })),
       topCats: [...cat].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name, seconds]) => ({ name, seconds })) };
   });
+  // 'History': removing one episode (it comes back when it is heard again: hist_hide keeps the time of the playback it hides) and
+  // clearing the whole history (everything heard before now)
+  handle('history:remove', (id) => { run('UPDATE episodes SET hist_hide = COALESCE(last_played, 0) WHERE id=?', id); dataChanged('eps'); });
+  handle('history:clear', () => { setSettings({ histClear: Date.now() }); dataChanged('eps'); return publicSettings(); });
+
+  // Review of the year (from 15 December to 15 January, only with statistics on): the listening of one calendar year from listen_log.
+  // Returns null without listening in that year.
+  handle('stats:review', (year) => {
+    year = Number(year);
+    if (!settings.stats || !Number.isInteger(year) || year < 2000 || year > 9999) return null;
+    const from = year + '-01-01', to = year + '-12-31';
+    const total = get('SELECT COALESCE(SUM(seconds),0) AS s, COUNT(DISTINCT day) AS days FROM listen_log WHERE day BETWEEN ? AND ?', from, to);
+    if (!(total.s > 0)) return null;
+    const heard = get(`SELECT COUNT(*) AS eps, COUNT(DISTINCT show_id) AS pods FROM (SELECT l.episode_id, l.show_id FROM listen_log l LEFT JOIN episodes e ON e.id = l.episode_id
+      WHERE l.day BETWEEN ? AND ? GROUP BY l.episode_id HAVING SUM(l.seconds) >= CASE WHEN e.duration > 0 AND e.duration < 900 THEN e.duration / 3.0 ELSE 300 END)`, from, to);
+    const byShow = all(`SELECT l.show_id AS id, MAX(l.show_title) AS st, SUM(l.seconds) AS secs, COUNT(DISTINCT l.episode_id) AS eps, s.title, s.cats, s.image_url
+      FROM listen_log l LEFT JOIN shows s ON s.id = l.show_id WHERE l.day BETWEEN ? AND ? GROUP BY l.show_id ORDER BY secs DESC`, from, to);
+    const cat = new Map();
+    for (const r of byShow) for (const c of (r.title ? catsOf(r) : [])) cat.set(c, (cat.get(c) || 0) + r.secs);
+    const days = all('SELECT day, SUM(seconds) AS secs FROM listen_log WHERE day BETWEEN ? AND ? GROUP BY day ORDER BY day', from, to);
+    const months = Array(12).fill(0), weekdays = Array(7).fill(0); // (weekdays: 0 = Monday)
+    let streak = 0, cur = 0, prev = null, top = days[0];
+    for (const d of days) {
+      const dt = new Date(d.day + 'T12:00:00');
+      months[dt.getMonth()] += d.secs; weekdays[(dt.getDay() + 6) % 7] += d.secs;
+      cur = prev && Math.round((dt - prev) / 864e5) === 1 ? cur + 1 : 1; prev = dt; streak = Math.max(streak, cur);
+      if (d.secs > top.secs) top = d;
+    }
+    const first = get(`SELECT l.episode_id AS id, e.title, COALESCE(s.title, l.show_title) AS show, COALESCE(e.image_url, s.image_url) AS image
+      FROM listen_log l LEFT JOIN episodes e ON e.id = l.episode_id LEFT JOIN shows s ON s.id = l.show_id WHERE l.day BETWEEN ? AND ? ORDER BY l.day, l.rowid LIMIT 1`, from, to);
+    const topEp = get(`SELECT l.episode_id AS id, e.title, COALESCE(s.title, MAX(l.show_title)) AS show, COALESCE(e.image_url, s.image_url) AS image, SUM(l.seconds) AS secs
+      FROM listen_log l LEFT JOIN episodes e ON e.id = l.episode_id LEFT JOIN shows s ON s.id = l.show_id WHERE l.day BETWEEN ? AND ? AND e.id IS NOT NULL
+      GROUP BY l.episode_id ORDER BY secs DESC LIMIT 1`, from, to);
+    const y0 = new Date(year, 0, 1).getTime(), y1 = new Date(year + 1, 0, 1).getTime();
+    const newSubs = get('SELECT COUNT(*) AS n FROM shows WHERE subscribed = 1 AND added_at >= ? AND added_at < ?', y0, y1).n;
+    const prevYear = get('SELECT COALESCE(SUM(seconds),0) AS s FROM listen_log WHERE day BETWEEN ? AND ?', (year - 1) + '-01-01', (year - 1) + '-12-31').s;
+    return { year, seconds: total.s, days: total.days, episodes: heard.eps, podcasts: heard.pods, streak, newSubs, prevYear,
+      topDay: top ? { day: top.day, seconds: top.secs } : null, months, weekdays,
+      topShows: byShow.slice(0, 5).map((r) => ({ id: r.id, title: r.title || r.st || '?', image: r.image_url || '', seconds: r.secs, eps: r.eps })),
+      topCats: [...cat].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name, seconds]) => ({ name, seconds })),
+      first: first && first.title ? first : null, topEp: topEp && topEp.title ? topEp : null };
+  });
+
   // Mark all episodes of a show as played
   // (with the setting 'delete after playing' the downloads of these episodes are deleted too, except the ones marked to be kept)
   handle('shows:markAllPlayed', (id) => {
@@ -1764,7 +1821,7 @@ function registerIpc() {
     if (!d || typeof d !== 'object') return;
     const labels = {};
     for (const k of Object.keys(MENU_EN)) if (typeof (d.labels || {})[k] === 'string') labels[k] = d.labels[k].slice(0, 100);
-    const update = { labels, discoverOn: d.discoverOn !== false, stats: d.stats !== false };
+    const update = { labels, discoverOn: d.discoverOn !== false, homeOn: d.homeOn !== false, historyOn: d.historyOn !== false, stats: d.stats !== false, review: d.review === true };
     if (MAC_MENU) buildMacMenu(update); else menuState = { ...menuState, ...update, labels: { ...MENU_EN, ...labels } };
     updateControls({});
   });
@@ -1911,7 +1968,9 @@ app.whenReady().then(async () => {
   // Update notice: first check 15 seconds after the start, then every hour whether a day has passed
   setTimeout(updateTick, 15000); setInterval(updateTick, 3600e3);
   // The synchronisation starts together with it (it runs in the update process)
-  setTimeout(() => { if (settings.syncDir) syncConfigure(); if (gpCfg()) updaterCall('gpConfig', { cfg: gpCfg() }).catch(() => {}); }, 2000);
+  // (like the update at startup only once the first view is on screen: the first round of the synchronisation reads the files of the other
+  // devices and writes their changes into the database - at the start the database belongs to the window and the UI)
+  afterUi(() => setTimeout(() => { if (settings.syncDir) syncConfigure(); if (gpCfg()) updaterCall('gpConfig', { cfg: gpCfg() }).catch(() => {}); }, 3000));
   setInterval(autoRefreshTick, 60e3);
   // Download rules: 20 seconds after the start and every 10 minutes; waiting automatic downloads are checked every minute
   setTimeout(() => applyDlRules().catch(() => {}), 20000); setInterval(() => applyDlRules().catch(() => {}), 600e3);
@@ -1924,8 +1983,11 @@ app.whenReady().then(async () => {
 function startCleaner() {
   try {
     const c = utilityProcess.fork(path.join(__dirname, 'cleaner.js'), [], { serviceName: 'Podiverse Cleanup' });
-    c.once('message', (m) => { mark(m && m.done ? 'cleanup done' : 'cleanup failed'); if (startUi) writeStartupTimes(); });
-    c.postMessage({ db: path.join(app.getPath('userData'), 'podiverse.db'), dirs: [dirs.downloads, settings.downloadDir], started: T0, syncOn: !!settings.syncDir });
+    c.once('message', (m) => {
+      mark(m && m.done ? 'cleanup done' : 'cleanup failed'); if (startUi) writeStartupTimes();
+      if (m && m.done && m.resnip != null) { setSettings({ snipV: 2 }); if (m.resnip) dataChanged('eps'); }
+    });
+    c.postMessage({ db: path.join(app.getPath('userData'), 'podiverse.db'), dirs: [dirs.downloads, settings.downloadDir], started: T0, syncOn: !!settings.syncDir, resnip: settings.snipV < 2 });
   } catch (e) { console.warn('cleanup:', e.message); }
 }
 // Second program start: restore and focus the existing window

@@ -78,9 +78,11 @@ svg { display: block; }
 #import-state { font-size: 12px; color: var(--accent); padding: 2px 10px; }
 #import-state:empty { display: none; }
 
-/* Main area: the only scrolling area; .page = page content with margin (room for the gear at the top) */
+/* Main area: the only scrolling area; .page = page content with margin (room for the gear at the top). The page uses the whole width
+   of the window (since 2.1.0 no upper limit - on large screens more covers fit in a row and the snippets get longer); only running text
+   such as the description of a podcast keeps a readable line length. */
 #main { grid-column: 2; grid-row: 1; overflow-y: auto; overflow-x: hidden; position: relative; scroll-behavior: auto; }
-.page { padding: 46px 32px 40px; max-width: 1400px; }
+.page { padding: 46px clamp(32px, 2.2vw, 56px) 40px; }
 .mac .page { padding-top: 50px; }
 /* Page header (heading + extra text + buttons); h2.sec = sub heading; .empty = notice for empty lists */
 .page-h { display: flex; align-items: baseline; gap: 12px; margin: 0 0 18px; }
@@ -176,7 +178,7 @@ h2.sec { font-size: 19px; margin: 26px 0 12px; display: flex; align-items: cente
 .show-head .cover { width: 220px; flex: none; border-radius: var(--radius); }
 .show-head h1 { font-size: 30px; margin: 4px 0 2px; line-height: 1.15; }
 .show-head .au { color: var(--accent); font-size: 16px; margin-bottom: 10px; }
-.show-head .desc { color: var(--fg2); max-height: 4.2em; overflow: hidden; position: relative; }
+.show-head .desc { color: var(--fg2); max-height: 4.2em; overflow: hidden; position: relative; max-width: 1100px; }
 .show-head .desc.open { max-height: none; }
 .show-head .more { color: var(--accent); margin-top: 2px; }
 .show-head .btns { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; align-items: center; }
@@ -570,3 +572,42 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 .set-check.time-row { cursor: default; flex-wrap: wrap; }
 .set-check.time-row .inp.time { width: auto; padding: 4px 8px; }
 .set-check.time-row .inp.time:disabled { opacity: .5; }
+
+/* Review of the year (view 'review', 15 December to 15 January): a header in the accent color with the listening time, tiles with the
+   numbers, cards with the podcast of the year, the top 5, the year by months and weekdays (bars), record day, categories and episodes */
+.review .rv-hero { border-radius: 18px; padding: 32px; color: #fff; margin-bottom: 20px;
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 45%, #000)); }
+.rv-kicker { text-transform: uppercase; letter-spacing: .08em; font-size: 12px; font-weight: 600; opacity: .85; }
+.review .rv-hero h1 { font-size: 32px; margin: 6px 0 16px; line-height: 1.15; }
+.rv-big { font-size: 54px; font-weight: 700; line-height: 1; letter-spacing: -.02em; }
+.rv-hsub { margin-top: 10px; opacity: .92; }
+.rv-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.rv-tile, .rv-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; }
+.rv-v { font-size: 24px; font-weight: 700; }
+.rv-l { color: var(--fg2); margin-top: 2px; }
+.rv-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; margin-bottom: 18px; }
+.rv-cols:empty { display: none; }
+.rv-card h3 { margin: 0 0 12px; font-size: 15px; }
+.rv-fav { display: flex; gap: 18px; align-items: center; cursor: pointer; }
+.rv-fav .cover { width: 120px; flex: none; }
+.rv-fav .t { font-size: 21px; font-weight: 700; line-height: 1.2; }
+.rv-top { display: flex; align-items: center; gap: 10px; padding: 4px 0; cursor: pointer; }
+.rv-top .n { width: 18px; color: var(--fg2); font-weight: 700; text-align: right; flex: none; }
+.rv-top .cover { width: 38px; flex: none; }
+.rv-top .tn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-top .tv, .rv-note { color: var(--fg2); }
+.rv-top .tv { font-variant-numeric: tabular-nums; }
+.rv-note { margin-top: 8px; }
+.rv-bars { display: flex; gap: 6px; height: 130px; }
+.rv-bar { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.rv-bar b { flex: 1; display: flex; align-items: flex-end; }
+.rv-bar i { display: block; width: 100%; background: color-mix(in srgb, var(--accent) 40%, transparent); border-radius: 4px 4px 0 0; }
+.rv-bar.top i { background: var(--accent); }
+.rv-bar span { font-size: 11px; color: var(--fg2); text-align: center; margin-top: 4px; white-space: nowrap; overflow: hidden; }
+.rv-ep { display: flex; gap: 12px; align-items: center; cursor: pointer; }
+.rv-ep .cover { width: 64px; flex: none; }
+.rv-ep .t { font-weight: 600; }
+.rv-ep .a { color: var(--fg2); font-size: 13px; margin-top: 2px; }
+.rv-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.rv-chip { background: color-mix(in srgb, var(--accent) 14%, transparent); border-radius: 16px; padding: 6px 12px; }
+.rv-foot { display: flex; gap: 12px; align-items: center; color: var(--fg2); margin-top: 6px; }

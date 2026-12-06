@@ -27,14 +27,14 @@ Build installable packages (on the respective system, or via CI):
 
 ```
 npm run dist:win     # NSIS installer + portable .exe
-npm run dist:mac     # .dmg + .zip
+npm run dist:mac     # .dmg + .zip (universal: Apple silicon + Intel)
 npm run dist:linux   # AppImage + .deb + .rpm + Arch package (.pkg.tar.xz); needs rpmbuild (rpm) and bsdtar (libarchive-tools)
 npm run icon         # regenerate build/icon.png
 ```
 
 All three platforms can also be built on GitHub: the workflow `.github/workflows/build.yml` (Actions tab -> "Build" -> "Run workflow",
-or push a tag such as `v1.5.1`, or push to a `main-*` branch with `[build]` in the commit message) builds macOS (Apple silicon + Intel),
-Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v2.0.3`; building a version again
+or push a tag such as `v1.5.1`, or push to a `main-*` branch with `[build]` in the commit message) builds macOS (one universal app for Apple silicon and Intel),
+Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v2.1.0`; building a version again
 replaces its files). Releases do not use the storage for Actions artifacts. The newest release is kept; older ones are deleted 7 days
 after a newer one appeared, at most 10 are kept (also daily, once the workflow is on the default branch).
 
@@ -93,6 +93,14 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
 - **Library**: shows, latest episodes, playlists, saved, downloaded. "Latest episodes" shows the episodes published within the period chosen in the
   settings (since the last update, 24 h, 48 h, 7 days (default), 14 days, last month, unlimited); "since the last update" means published after the
   full update before the most recent one, i.e. the episodes the most recent update brought
+- **History**: the episodes heard, most recently heard first ("Heard: today, 14:05"), including episodes heard on other devices (the
+  synchronisation passes on the time of listening). An episode can be removed from the history (it comes back when it is heard again),
+  "Clear history" hides everything heard so far; positions and "played" stay. Can be switched off (settings, tab "Interface"; on by default)
+- **Year in Review** (15 December to 15 January, in January for the year before; only with statistics on): an entry in the sidebar and
+  in the macOS menu "View" with the listening time of the year (compared with the year before), episodes and podcasts heard, days with
+  podcasts, the longest run of days in a row, new subscriptions, the podcast of the year and the top 5, the year by months and weekdays,
+  the record day, the categories, the episode heard longest and the first episode of the year. "Hide review" hides it for that year; the
+  settings (tab "Interface") show it again. Computed in the main process from `listen_log` (`stats:review`)
 - **Covers**: without a cover image a placeholder appears - a gradient of the chosen button color with the app logo in a paler shade of that color
 - **Recommendations**: personal sections, each a scrolling row of episode cards (every episode appears only once; empty sections are hidden;
   logic in `src/home.js`): continue listening, up next, next episode of podcasts heard in order, new from your favorites (most listened in the
@@ -164,7 +172,8 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   oPodSync). Runs in the update process (`src/gpodder.js`): every 15 minutes, 2 minutes after a change, after a full update and on request.
   The first synchronisation joins both subscription lists; afterwards subscribing/unsubscribing and positions (newest wins; an episode
   played to the end counts as played) go both ways. The password is stored encrypted with the key store of the system (safeStorage).
-- **Statistics**: listening time, episodes/podcasts heard, top 5 podcasts and categories for several periods (can be switched off)
+- **Statistics**: listening time, episodes/podcasts heard, top 5 podcasts and categories for several periods (can be switched off; the
+  Year in Review is made from them)
 - **OPML import/export**: both open a selection dialog with the option "All" (checked at the start) and lists of languages and categories.
   The import also lists the new podcasts in a collapsible list, each with its own checkbox (a podcast excluded by the language/category
   selection is shown dimmed), and the filters of languages and categories sit inside that list below the podcasts; only the checked ones
@@ -175,26 +184,38 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   A "check again" link next to that list tries them once more (a single attempt per click) (e.g. after the connection or the server is back) and updates the lists and numbers.
   While the import is running in the background, a hint with the progress is shown in the sidebar
 - **macOS menu bar**: own menu in the language of the UI (Podiverse, File, Edit, View, Playback, Window, Help) with shortcuts:
-  Cmd+, settings, Cmd+N add feed, Cmd+R refresh all, Cmd+1...8 views, Cmd+F search, Cmd+Left/Right skip, Cmd+? help.
+  Cmd+, settings, Cmd+N add feed, Cmd+R refresh all, Cmd+1...9 views (the views that are switched on), Cmd+F search, Cmd+Left/Right skip, Cmd+? help.
   On Windows and Linux (no menu bar) the same shortcuts work with Ctrl (plus F5 = refresh all, F1 = help)
 - **Operating system integration**: macOS - closing the window only hides it (playback goes on, the Dock icon brings it back), Dock menu
   with play/pause and skipping, dark mode support declared in the app package. Windows - app id for taskbar/shortcuts/media overlay,
   buttons skip back / play-pause / skip forward in the taskbar preview. Linux - menu categories Audio/Player and search keywords.
   All - download progress on the taskbar button / Dock icon / launcher; the computer does not go to sleep while playing or downloading
 - **Unreadable feeds**: if a feed arrives but cannot be read, the "Add feed" window offers to save it to a file for analysis
-- **Settings** (gear at the top right), in four tabs: Interface (language, appearance system/light/dark, button color), Podcasts (update interval, period of "Latest episodes", update at startup, ask before unsubscribing,
+- **Settings** (gear at the top right), in four tabs: Interface (language, appearance system/light/dark, button color, the views
+  "Recommendations", "Discover" and "History" on/off, the Year in Review in its season, start view), Podcasts (update interval, period of "Latest episodes", update at startup, ask before unsubscribing,
   Discover on/off, reset of hidden podcasts), Downloads (folder, parallel downloads, download rules), Other (skip distances, statistics)
 
 ## Performance with many podcasts
 
 - Lists and the show grid are **virtualised**: only visible rows exist in the DOM.
 - **Snippets** of the episode descriptions are only cut between words; a shortened text ends with " […]" (stored snippets at most
-  240 characters, the rows fit them to two lines, `fitSnippet` in `renderer/app.js`).
+  800 characters - since 2.1.0, before 240 -, the rows fit them to two lines of their current width, so a wide window shows more text;
+  `fitSnippet` in `renderer/app.js`). Snippets stored shorter by earlier versions are made again from the descriptions once, by the
+  clean-up process.
+- The pages use the **whole width** of the window (no upper limit since 2.1.0): on large screens more covers fit in a row.
 - Episodes are loaded **page by page** from SQLite (indexes, `LIMIT/OFFSET`), never completely.
 - The **clean-up at the start** (leftover partial downloads, old chapter/transcript files, unused preview shows) runs in its own
   process (`src/cleaner.js`, Electron utility process) 5 seconds after the first view is on screen; the update at startup begins 2
-  seconds after it. The start times, including the end of the clean-up, are written to `startup-times.json`; slow requests, times the
-  main process was blocked and long tasks of the UI to `perf-log.json` (both in the data folder).
+  seconds after it, the synchronisation 3 seconds after it. The start times, including the end of the clean-up (and on macOS whether the
+  Intel version runs translated by Rosetta), are written to `startup-times.json`; slow requests, times the main process was blocked and
+  long tasks of the UI to `perf-log.json` (both in the data folder).
+- **Several processes, one database**: the main process, the update process (feeds, synchronisation) and the clean-up process each have
+  their own connection (WAL). Reading never waits, but a write waits while another process writes - and the main process stands still
+  meanwhile. So the other processes only write in small portions with a pause in between: the synchronisation compares first and then
+  writes only the changes, 300 at a time (each update only applies if the value here is still older); the clean-up deletes preview shows
+  300 episodes at a time. Opening the database writes nothing unless a migration is needed.
+- **macOS**: the app is built as one universal app (Apple silicon and Intel); the Intel build on a Mac with Apple silicon used to run
+  translated by Rosetta, which slowed down every start. If it still happens (an old installation), the app says so.
 - After **data changes** the views are not built anew: episode lists update in place (only changed rows, scroll position kept), the
   rest of a view through its own function; the main process names what changed (`dataChanged(kind)`).
 - Updating and subscribing run in a separate **update process** (`src/updater.js`, an Electron utility process next to the main

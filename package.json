@@ -1,13 +1,13 @@
 {
   "name": "podiverse",
-  "version": "2.0.3",
+  "version": "2.1.0",
   "description": "Podiverse - subscribe to, download and listen to podcasts (audio and video)",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder",
     "dist:win": "electron-builder --win",
-    "dist:mac": "electron-builder --mac",
+    "dist:mac": "electron-builder --mac --universal",
     "dist:linux": "electron-builder --linux",
     "icon": "node tools/make-icon.js"
   },

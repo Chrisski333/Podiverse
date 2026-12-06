@@ -262,7 +262,14 @@ function open(file) {
   }
   // uid = id of a playlist across devices (2.0.3, see sync.js)
   addCols('playlists', [['uid', 'TEXT']]);
-  db.exec("UPDATE playlists SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL; CREATE UNIQUE INDEX IF NOT EXISTS idx_pl_uid ON playlists(uid);");
+  // (written only when needed: an UPDATE takes the write lock of the database even if it changes nothing - and this runs in every process
+  // that opens the database, while the others may be writing)
+  if (db.prepare('SELECT 1 FROM playlists WHERE uid IS NULL LIMIT 1').get()) db.exec('UPDATE playlists SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_pl_uid ON playlists(uid)');
+  // hist_hide = time of the playback up to which the episode is hidden in 'History' (2.1.0: removed from the history by the user; it comes
+  // back when it is heard again, because last_played is then newer)
+  addCols('episodes', [['hist_hide', 'INTEGER NOT NULL DEFAULT 0']]);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_ep_hist ON episodes(last_played DESC) WHERE last_played IS NOT NULL');
   db.exec(SYNC_TRIGGERS);
   return db;
 }
@@ -280,7 +287,7 @@ const n = (v) => (v === undefined ? null : v);
 
 // Columns that are enough for episode lists. Long texts (description) are deliberately NOT loaded - that keeps lists with thousands of episodes fast.
 const LIGHT = `e.id, e.show_id, e.title, e.snippet, e.pub_date, e.duration, e.is_video, e.played, e.position,
-  e.saved, e.dl_state, e.dl_keep, e.image_url, s.title AS show_title, s.image_url AS show_image`;
+  e.saved, e.dl_state, e.dl_keep, e.image_url, e.last_played, s.title AS show_title, s.image_url AS show_image`;
 
 // Sort orders of the 'downloads' view (the value of sc.sort selects one; the keys are the ones used by the UI)
 const DL_SORTS = {
@@ -314,6 +321,8 @@ function searchCond(q, fields) {
 //   downloads   running/waiting downloads first, then the downloaded episodes in the order sc.sort (see DL_SORTS; default: most recently downloaded first)
 //   saved       saved episodes
 //   queue       the queue in its order
+//   history     the episodes heard, most recently heard first (heard after sc.after, the time the history was cleared; without the ones
+//               the user removed from it, see hist_hide). Playbacks on other devices count too: the synchronisation sets last_played.
 // sc.q / sc.fields: optional search text and the fields it is searched in (see searchCond). The search only looks at the entries the view
 // shows without a search: for a view with an upper limit (cap) it searches within those entries, not beyond them.
 // sc.showIds / sc.langs / sc.cats / sc.played: optional filters (lists of podcast ids, language codes, category names, and 'played' / 'unplayed').
@@ -328,6 +337,7 @@ function scope(sc) {
     case 'latest': where.push('s.subscribed = 1'); if (sc.since > 0) { where.push('e.pub_date >= ?'); params.push(sc.since); } break;
     case 'downloads': where.push('e.dl_state IS NOT NULL'); order = "(e.dl_state = 'done'), " + (DL_SORTS[sc.sort] || DL_SORTS.dlDesc) + ', e.id'; break;
     case 'saved': where.push('e.saved = 1'); order = 'e.saved_at DESC'; break;
+    case 'history': where.push('e.last_played IS NOT NULL', 'e.last_played > e.hist_hide', 'e.last_played > ?'); params.push(Number(sc.after) || 0); order = 'e.last_played DESC, e.id DESC'; break;
     // episodes in which a person appears (sc.person = name_key, see the table people)
     case 'person': where.push('e.id IN (SELECT episode_id FROM people WHERE name_key = ? AND episode_id IS NOT NULL)'); params.push(String(sc.person || '')); break;
     // (the queue drives the query - CROSS JOIN fixes the order; otherwise SQLite may scan all episodes and look each one up in the queue,

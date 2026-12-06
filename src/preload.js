@@ -8,7 +8,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 const inv = (ch) => (...a) => ipcRenderer.invoke(ch, ...a);
 
 // Interface 'window.podiverse': platform (operating system), shows (shows/subscriptions), search (search/charts), eps (episodes),
-// queue, dl (downloads), opml (import in steps / export), stats (listening statistics), setTitle (window title),
+// queue, dl (downloads), opml (import in steps / export), stats (listening statistics and review of the year), history (the view
+// 'History': remove an episode, clear), setTitle (window title),
 // settings, openExternal (link in the browser) and on (subscribe to events from the main process)
 contextBridge.exposeInMainWorld('podiverse', {
   platform: process.platform,
@@ -29,7 +30,8 @@ contextBridge.exposeInMainWorld('podiverse', {
   dl: { start: inv('dl:start'), cancel: inv('dl:cancel'), remove: inv('dl:remove'), active: inv('dl:active'), openFolder: inv('dl:openFolder'), shows: inv('dl:shows'), playedCounts: inv('dl:playedCounts'), afterPlayed: inv('dl:afterPlayed'), usage: inv('dl:usage'), rules: inv('dl:rules') },
   opml: { pick: inv('opml:pick'), analyze: inv('opml:analyze'), retry: inv('opml:retry'), cancel: inv('opml:cancel'), run: inv('opml:run'), export: inv('opml:export') },
   discover: { block: inv('discover:block'), blockedCount: inv('discover:blockedCount'), unblockAll: inv('discover:unblockAll') },
-  stats: { add: inv('stats:add'), get: inv('stats:get') },
+  stats: { add: inv('stats:add'), get: inv('stats:get'), review: inv('stats:review') },
+  history: { remove: inv('history:remove'), clear: inv('history:clear') },
   setTitle: inv('title:set'),
   setMenu: inv('menu:labels'),
   feed: { saveDebug: inv('feed:saveDebug') },

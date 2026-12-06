@@ -1,5 +1,6 @@
 # Builds the installable packages of Podiverse on GitHub's own machines, so that each platform is built on its own system:
-#   macOS   -> .dmg + .zip, for Apple silicon (arm64) and Intel (x64)
+#   macOS   -> .dmg + .zip as one universal app that runs natively on Apple silicon and on Intel (since 2.1.0: before, separate packages
+#              for arm64 and x64 - the Intel package on a Mac with Apple silicon runs translated by Rosetta and starts much more slowly)
 #   Windows -> NSIS installer + portable .exe
 #   Linux   -> AppImage + .deb (Debian/Ubuntu) + .rpm (Fedora, openSUSE) + .pkg.tar.xz (Arch, e.g. CachyOS)
 # Started by hand (Actions tab -> "Build" -> "Run workflow", once this file is on the default branch), by pushing a tag such as v1.5.1,
@@ -51,7 +52,7 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            args: --mac --arm64 --x64
+            args: --mac --universal
           - os: windows-latest
             args: --win
           - os: ubuntu-latest

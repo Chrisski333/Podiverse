@@ -180,7 +180,12 @@ function create(ctx) {
   }
   // Takes over the newer values of all files. Returns { eps: changed episode ids, played: episodes that became played, missing: shows
   // with unknown episodes, changed: whether anything changed }
-  function merge(docs) {
+  // So that the main process never waits long for the database (its writes wait while another process writes - and while it waits, the
+  // whole program stands still), the comparison of the episodes happens before any write (reading never blocks the other processes), and
+  // only the changes are written, in small transactions with a short pause in between. Each update only applies if the value here is still
+  // older (the time stamp is part of the condition), so a change made here in the meantime is never overwritten. The podcasts, the queue
+  // and the playlists follow in one short transaction at the end.
+  async function merge(docs) {
     const d = db();
     const local = showMap();
     const r = { eps: new Set(), played: [], missing: new Set(), changed: false };
@@ -189,13 +194,38 @@ function create(ctx) {
     const setSub = d.prepare('UPDATE shows SET subscribed=?, sub_ts=?, added_at=CASE WHEN ?=1 AND subscribed=0 THEN ? ELSE added_at END WHERE id=?');
     const setAuto = d.prepare('UPDATE shows SET auto_download=?, auto_ts=? WHERE id=?');
     const setNotify = d.prepare('UPDATE shows SET notify=?, notify_ts=? WHERE id=?');
-    const setPos = d.prepare('UPDATE episodes SET position=?, pos_ts=?, last_played=MAX(COALESCE(last_played, 0), ?) WHERE id=?');
-    const setPlayed = d.prepare('UPDATE episodes SET played=?, played_ts=? WHERE id=?');
-    const setSaved = d.prepare('UPDATE episodes SET saved=?, saved_at=?, saved_ts=? WHERE id=?');
+    const setPos = d.prepare('UPDATE episodes SET position=?, pos_ts=?, last_played=MAX(COALESCE(last_played, 0), ?) WHERE id=? AND pos_ts < ?');
+    // (with the time of the last listening of the other device, if it has one - an episode heard to the end there appears in 'History' here)
+    const setPlayed = d.prepare('UPDATE episodes SET played=?, played_ts=?, last_played=CASE WHEN ? > 0 THEN MAX(COALESCE(last_played, 0), ?) ELSE last_played END WHERE id=? AND played_ts < ?');
+    const setSaved = d.prepare('UPDATE episodes SET saved=?, saved_at=?, saved_ts=? WHERE id=? AND saved_ts < ?');
+    // 1. read: local ids of the podcasts of every file and the episode values that are newer than here
+    const docIds = docs.map((doc) => doc.shows.map((s) => { const l = local.get(F.normUrl(s[0])); return l ? l.id : null; }));
+    const ops = []; // [statement, parameters, episode id, became played]
+    docs.forEach((doc, di) => {
+      const ids = docIds[di];
+      for (const e of doc.eps) {
+        const sid = ids[e[0]]; if (!sid) continue;
+        const l = getEp.get(sid, String(e[1]));
+        if (!l) { if (Math.max(e[3], e[6], e[9]) > 0) r.missing.add(sid); continue; }
+        if (e[3] > l.pos_ts) ops.push([setPos, [Math.max(0, Number(e[2]) || 0), e[3], e[4] || 0, l.id, e[3]], l.id, false]);
+        if (e[6] > l.played_ts) ops.push([setPlayed, [e[5] ? 1 : 0, e[6], e[4] || 0, e[4] || 0, l.id, e[6]], l.id, !!e[5] && !l.played]);
+        if (e[9] > l.saved_ts) ops.push([setSaved, [e[7] ? 1 : 0, e[7] ? (e[8] || Date.now()) : null, e[9], l.id, e[9]], l.id, false]);
+      }
+    });
+    // 2. write the episode changes in portions
+    for (let i = 0; i < ops.length; i += 300) {
+      DB.tx(d, () => {
+        for (const [st, a, id, played] of ops.slice(i, i + 300)) {
+          if (Number(st.run(...a).changes)) { r.eps.add(id); if (played && !r.played.includes(id)) r.played.push(id); }
+        }
+      });
+      if (i + 300 < ops.length) await new Promise((res) => setTimeout(res, 15));
+    }
+    // 3. podcasts, queue and playlists
     let queue = null; // newest queue of the other devices
     DB.tx(d, () => {
-      for (const doc of docs) {
-        const ids = doc.shows.map((s) => { const l = local.get(F.normUrl(s[0])); return l ? l.id : null; });
+      docs.forEach((doc, di) => {
+        const ids = docIds[di];
         doc.shows.forEach((s, i) => {
           if (!ids[i]) return;
           const l = getShow.get(ids[i]);
@@ -204,17 +234,9 @@ function create(ctx) {
           if (s[6] > l.auto_ts) { setAuto.run(s[5] ? 1 : 0, s[6], l.id); r.changed = true; }
           if (s[8] > l.notify_ts) { setNotify.run(s[7] ? 1 : 0, s[8], l.id); r.changed = true; }
         });
-        for (const e of doc.eps) {
-          const sid = ids[e[0]]; if (!sid) continue;
-          const l = getEp.get(sid, String(e[1]));
-          if (!l) { if (Math.max(e[3], e[6], e[9]) > 0) r.missing.add(sid); continue; }
-          if (e[3] > l.pos_ts) { setPos.run(Math.max(0, Number(e[2]) || 0), e[3], e[4] || 0, l.id); r.eps.add(l.id); }
-          if (e[6] > l.played_ts) { setPlayed.run(e[5] ? 1 : 0, e[6], l.id); r.eps.add(l.id); if (e[5] && !l.played) r.played.push(l.id); }
-          if (e[9] > l.saved_ts) { setSaved.run(e[7] ? 1 : 0, e[7] ? (e[8] || Date.now()) : null, e[9], l.id); r.eps.add(l.id); }
-        }
         const q = doc.queue;
         if (q && q.ts > 0 && (!queue || q.ts > queue.ts)) queue = { ts: q.ts, items: q.items || [], ids };
-      }
+      });
       // The queue as a whole, if the newest one of the other devices is newer than the one here
       if (queue && queue.ts > meta('queue_ts')) {
         const want = [];
@@ -299,12 +321,12 @@ function create(ctx) {
     forceApply = false;
     const docs = [...files.values()].map((f) => f.doc);
     const loaded = await loadMissing(docs);
-    let r = merge(docs);
+    const r = await merge(docs);
     // Episodes that another device knows but this one not yet: update their podcasts once and merge again
     const toRefresh = [...r.missing].filter((id) => Date.now() - (refreshedAt.get(id) || 0) >= REFRESH_GAP);
     if (toRefresh.length) {
       for (const id of toRefresh) { refreshedAt.set(id, Date.now()); try { await F.refreshShow(id, false); } catch { /* unreachable feed */ } }
-      const r2 = merge(docs);
+      const r2 = await merge(docs);
       r2.eps.forEach((id) => r.eps.add(id)); r.played.push(...r2.played); r.changed = r.changed || r2.changed;
     }
     if (r.changed || loaded) post({ event: 'syncApplied', eps: [...r.eps], played: r.played });

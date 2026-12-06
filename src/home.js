@@ -24,7 +24,7 @@ const PER_SHOW = 2;          // at most this many episodes of one podcast per se
 const MIN_LANG_SHOWS = 5;    // a language gets its own section only with at least this many subscribed podcasts
 const D = 864e5;
 const SHORT = 20 * 60, LONG = 60 * 60;   // seconds
-const EP = `SELECT ${LIGHT}, e.season, e.episode_no, e.last_played FROM episodes e JOIN shows s ON s.id = e.show_id`;
+const EP = `SELECT ${LIGHT}, e.season, e.episode_no FROM episodes e JOIN shows s ON s.id = e.show_id`;
 // Unplayed and not started (started ones are in 'continue')
 const FRESH = 's.subscribed = 1 AND e.played = 0 AND e.position <= 5';
 // Local day 'YYYY-MM-DD' as in listen_log

@@ -47,6 +47,8 @@ const ICONS = {
   compass: `<circle ${S} cx="12" cy="12" r="9"/><path ${S} d="M15.5 8.5l-2 5-5 2 2-5z"/>`,
   shows: `<rect ${S} x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect ${S} x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect ${S} x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect ${S} x="13.5" y="13.5" width="7" height="7" rx="1.5"/>`,
   clock: `<circle ${S} cx="12" cy="12" r="9"/><path ${S} d="M12 7v5l3 2"/>`,
+  history: `<path ${S} d="M4.5 13A7.5 7.5 0 1 0 6.2 6.9"/><path ${S} d="M3.5 4.5V8.5h4"/><path ${S} d="M12 8v4.2l2.8 1.8"/>`,
+  review: `<path ${S} d="M11 3.5l1.9 5.1 5.1 1.9-5.1 1.9L11 17.5l-1.9-5.1L4 10.5l5.1-1.9z"/><path ${S} d="M18.5 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>`,
   download: `<path ${S} d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/>`,
   check: `<path ${S} d="M5 12.5l4.5 4.5L19 7.5"/>`,
   bookmark: `<path ${S} d="M6 4h12v16l-6-4-6 4z"/>`,
@@ -189,9 +191,9 @@ const fmtBytes = (b) => (b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFi
 const errText = (e) => String((e && e.message) || e).replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^(\w*Error):\s*/, '');
 // Toast: short status message at the bottom edge, disappears after 2.6 s
 let toastT;
-function toast(msg) {
+function toast(msg, ms = 2600) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
-  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600);
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms);
 }
 
 // Security: descriptions come from foreign feeds and may contain arbitrary HTML. sanitize() builds a clean fragment from it
@@ -236,8 +238,10 @@ class VList {
     this.cols = 1; this.cellW = 0;
     this.onScroll = () => this.schedule();
     scroller.addEventListener('scroll', this.onScroll, { passive: true });
-    this.ro = new ResizeObserver(() => { this.layout(); });
-    this.ro.observe(scroller);
+    // (the width of the list itself is watched too: it changes without the scroll area, e.g. when the page around it changes)
+    this.lastW = -1;
+    this.ro = new ResizeObserver(() => { const w = this.host.clientWidth; if (w !== this.lastW || !this.grid) { this.lastW = w; this.layout(); } });
+    this.ro.observe(scroller); this.ro.observe(this.host);
     source.onload = () => this.update(true);
   }
   // Recomputes columns/row height (e.g. after a window resize) and sets the total height so that the scroll bar is correct
@@ -368,7 +372,7 @@ class ArraySource {
 /* ================= State ================= */
 // shows = subscribed shows (+ showById, subscribedUrls for fast lookup), route/history = current view and history,
 // ep = currently loaded episode, queueIds = episodes in the queue, dl = running downloads, lists = active virtual lists of the view,
-// speed = playback speed, sleep = sleep timer, filter = filter of the show overview (added below)
+// speed = playback speed, sleep = sleep timer, filter = filter of the show overview (added below), review = review of the year
 const state = {
   shows: [], showById: new Map(), subscribedUrls: new Set(),
   route: null, history: [],
@@ -378,6 +382,7 @@ const state = {
   refreshers: [], // episode lists that update themselves after data changes (see episodeList)
   viewRefresh: null, // update of the rest of the view after data changes (set by the view; see applyChanges)
   speed: 1, sleep: null,
+  review: null, // data of the review of the year while it can be seen (see loadReview)
 };
 // main = main area (views), media = the <video> element that plays audio AND video
 const main = $('#main');
@@ -405,16 +410,23 @@ const NAV = [
   { id: 'nowplaying', label: 'nav.nowplaying', icon: 'nowplaying' },
   { id: 'home', label: 'nav.home', icon: 'play' },
   { id: 'discover', label: 'nav.discover', icon: 'compass' },
+  // (only from 15 December to 15 January, with statistics on, while there is listening in that year and the user did not hide it)
+  { id: 'review', label: 'nav.review', icon: 'review' },
   { h: 'nav.library' },
   { id: 'shows', label: 'nav.shows', icon: 'shows' },
   { id: 'latest', label: 'nav.latest', icon: 'clock' },
   { id: 'playlists', label: 'nav.playlists', icon: 'playlist' },
   { id: 'saved', label: 'nav.saved', icon: 'bookmark' },
   { id: 'downloads', label: 'nav.downloads', icon: 'download' },
+  { id: 'history', label: 'nav.history', icon: 'history' },
 ];
 // Rebuilds the sidebar in the current language
-// Views that can be switched off in the settings: 'Recommendations' (homeOn) and 'Discover' (discoverOn)
-const viewOn = (id) => (id === 'discover' ? SET.discoverOn !== false : id === 'home' ? SET.homeOn !== false : true);
+// Views that can be switched off in the settings: 'Recommendations' (homeOn), 'Discover' (discoverOn) and 'History' (historyOn); the
+// review of the year exists only in its season (see reviewYear / loadReview)
+const viewOn = (id) => (id === 'discover' ? SET.discoverOn !== false : id === 'home' ? SET.homeOn !== false : id === 'history' ? SET.historyOn !== false
+  : id === 'review' ? !!state.review : true);
+// Views that are always in the same place (keyboard shortcuts, menu, start view): all but the seasonal review of the year
+const fixedViews = () => NAV.filter((n) => n.id && n.id !== 'review' && viewOn(n.id));
 // The view to show instead of a switched off one, and at program start: 'Recommendations', otherwise the shows; without subscriptions
 // 'Discover' (if it is on)
 const startView = () => (!state.shows.length && viewOn('discover') ? 'discover' : viewOn('home') ? 'home' : 'shows');
@@ -494,14 +506,15 @@ function dlButton(e) {
 // The rows show two lines (CSS). How many words fit is computed without the layout of the page: the words are measured with a canvas
 // in the font of the snippets (widths kept in a cache) and wrapped like the browser does - so even fast scrolling through long lists
 // costs no extra layout work. The rows that are created in one frame are fitted together after one reading of the width.
-// Older snippets that the feed reader cut inside a word (before 2.0.2) lose the broken word.
+// The stored snippets are up to 800 characters long (since 2.1.0), so that wide windows fill both lines; the narrower the row, the
+// fewer words are shown. Older snippets that the feed reader cut inside a word at 240 characters (before 2.0.2) lose the broken word.
 const FIT_LINES = 2, FIT_TAIL = '[…]';
 const fitCtx = document.createElement('canvas').getContext('2d');
 const fitWidths = new Map(), fitQueue = new Set();
 let fitFont = '', fitRaf = 0;
 function fitSnippet(el, text) {
   let tx = String(text || '');
-  if (tx.length >= 240 && !/\[…\]$/.test(tx)) tx = tx.replace(/\s+\S*$/, '').replace(/[\s,;:–—-]+$/, '') + ' ' + FIT_TAIL;
+  if (tx.length >= 230 && tx.length <= 240 && !/\[…\]$/.test(tx)) tx = tx.replace(/\s+\S*$/, '').replace(/[\s,;:–—-]+$/, '') + ' ' + FIT_TAIL;
   el._full = tx; el.textContent = tx;
   if (tx) { fitQueue.add(el); if (!fitRaf) fitRaf = requestAnimationFrame(runFit); }
   return el;
@@ -550,8 +563,15 @@ function runFit() {
 // the width of the rows changes with the window: fit the visible snippets again
 let fitResize = 0;
 window.addEventListener('resize', () => { clearTimeout(fitResize); fitResize = setTimeout(() => document.querySelectorAll('.ep .sn').forEach((el) => { if (el._full) { fitQueue.add(el); if (!fitRaf) fitRaf = requestAnimationFrame(runFit); } }), 150); });
+// When an episode was heard ('History'): 'Heard: today, 14:05' / 'yesterday, …' / date and time
+function fmtHeard(ms) {
+  const d = new Date(ms), now = new Date(), day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(now) - day(d)) / 864e5), f = fmtDayTime(ms);
+  return t('hist.heard', { d: diff === 0 ? t('hist.today', { t: f.t }) : diff === 1 ? t('hist.yesterday', { t: f.t }) : f.d + ', ' + f.t });
+}
 // Creates an episode row (cover, date, title, snippet, play button, progress, actions). If e is empty, a placeholder is
-// shown until the data arrives. The currently playing episode is highlighted.
+// shown until the data arrives. The currently playing episode is highlighted. opts.heard: the meta line names when it was heard
+// instead of the publication date ('History').
 function episodeRow(e, i, opts = {}) {
   if (!e) return h('div', { class: 'ep' }, h('div', { class: 'cover', style: 'width:92px' }), h('div', { class: 'body' }, h('div', { class: 'skel', style: 'width:30%' }), h('div', { class: 'skel', style: 'width:70%' }), h('div', { class: 'skel' })));
   const now = state.ep && state.ep.id === e.id;
@@ -559,7 +579,7 @@ function episodeRow(e, i, opts = {}) {
   const [pi, pl] = playLabel(e);
   const prog = e.position > 5 && e.duration && !e.played ? h('div', { class: 'prog' }, h('i', { style: `width:${Math.min(100, (e.position / e.duration) * 100)}%` })) : null;
   const dls = (state.dl.get(e.id) || {}).state || e.dl_state; // running downloads are labelled in the meta line
-  const meta = [fmtDate(e.pub_date), opts.showName ? e.show_title : null, dls === 'queued' ? t('dl.queued') : dls === 'downloading' ? t('dl.running') : null].filter(Boolean).join(' · ');
+  const meta = [opts.heard && e.last_played ? fmtHeard(e.last_played) : fmtDate(e.pub_date), opts.showName ? e.show_title : null, dls === 'queued' ? t('dl.queued') : dls === 'downloading' ? t('dl.running') : null].filter(Boolean).join(' · ');
   const row = h('div', { class: 'ep' + (now ? ' now' : '') + (e.played ? ' played' : ''), 'data-ep': e.id, oncontextmenu: (ev) => { ev.preventDefault(); epMenu(e, ev.clientX, ev.clientY); } },
     h('div', { style: 'position:relative;flex:none;cursor:pointer', onclick: () => play(e) },
       cover(e.image_url || e.show_image), h('div', { class: 'pl', html: icon(now && !media.paused ? 'pause' : 'play', 30) })),
@@ -614,13 +634,14 @@ document.addEventListener('dragend', () => { clearDrop(); dragState = null; });
 // menu(e) = optional extra entries at the top of the episode menu (e.g. move up/down in a playlist)
 // reorder = { key, move(episode id, index) }: rows can be moved by drag and drop (see dndRow)
 // play(episode) = own action of the play buttons (e.g. a playlist: play from this episode on, see playFromPlaylist).
+// heard = the rows name when the episode was heard ('History').
 // After a data change the list is updated in place (wrap._refresh, see refreshLists); it may change between empty and not empty.
-function episodeList(scope, { showName = true, empty, menu, reorder, play } = {}) {
+function episodeList(scope, { showName = true, empty, menu, reorder, play, heard } = {}) {
   const wrap = h('div');
   let vl = null;
   const emptyEl = () => empty || h('div', { class: 'empty' }, t('e.empty'));
   const mount = (src) => {
-    vl = new VList({ scroller: main, source: src, rowH: 124, render: (e, i) => episodeRow(e, i, { showName, menu, reorder, play }) });
+    vl = new VList({ scroller: main, source: src, rowH: 124, render: (e, i) => episodeRow(e, i, { showName, menu, reorder, play, heard }) });
     state.lists.push(vl); wrap.replaceChildren(); vl.mount(wrap);
   };
   const src = new PagedSource(scope);
@@ -1178,6 +1199,21 @@ const VIEWS = {
     main.append(h('div', { class: 'page' }, pageHead(t('nav.latest'), [range, searchSub(q)].filter(Boolean).join(' · ')),
       episodeList({ kind: 'latest', q, fields }, { empty: q ? noHits(q) : h('div', { class: 'empty' }, h('h3', null, t('latest.none')), t('latest.noneSub')) })));
   },
+  // 'History': the episodes heard, most recently heard first - also the ones heard on other devices (the synchronisation passes on the
+  // playback positions). An episode can be removed from the history (menu); 'Clear history' hides everything heard until now. Both only
+  // affect this view: the episodes stay played / keep their position.
+  async history(route) {
+    const { q, fields } = searchOf(route);
+    const clear = h('button', { class: 'btn sec sm', onclick: async () => {
+      if (!(await askConfirm(t('hist.clearTitle'), t('hist.clearText'), t('hist.clear')))) return;
+      SET = { ...SET, ...(await api.history.clear()) }; toast(t('hist.cleared'));
+    } }, ic('trash', 14), t('hist.clear'));
+    main.append(h('div', { class: 'page' }, pageHead(t('nav.history'), searchSub(q), clear),
+      episodeList({ kind: 'history', q, fields }, { heard: true, menu: (e) => [{ label: t('hist.remove'), icon: 'trash', run: () => api.history.remove(e.id) }],
+        empty: q ? noHits(q) : h('div', { class: 'empty' }, ic('history', 40), h('h3', null, t('hist.none')), t('hist.noneSub')) })));
+  },
+  // Review of the year (see reviewView)
+  async review() { await reviewView(); },
   // Saved episodes
   async saved(route) {
     const { q, fields } = searchOf(route);
@@ -2648,10 +2684,85 @@ async function openStats(period = '7d') {
   overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
 }
 $('#btn-stats').onclick = () => openStats('7d');
+
+/* ================= Review of the year ================= */
+// The review of a year can be seen from 15 December to 15 January (in January the one of the year before) - only with statistics on,
+// as it is made from them. reviewYear() is that year, or null outside the season.
+function reviewYear(now = new Date()) {
+  const m = now.getMonth(), d = now.getDate();
+  return m === 11 && d >= 15 ? now.getFullYear() : m === 0 && d <= 15 ? now.getFullYear() - 1 : null;
+}
+// Loads the review (state.review): null outside its season, with statistics off, when the user hid it for this year or without listening
+// in that year. Its entry in the sidebar (and the menu on macOS) appears or disappears accordingly. Runs after the start, every hour (the
+// season begins and ends at midnight) and when the statistics or the setting change.
+async function loadReview() {
+  const y = reviewYear();
+  let d = null;
+  if (y && SET.stats !== false && SET.reviewHide !== y) { try { d = await api.stats.review(y); } catch { d = null; } }
+  const had = !!state.review; state.review = d;
+  if (had !== !!d) { buildNav(); highlightNav(); updateBadges(); updateMenu(); }
+  if (!d && state.route && state.route.name === 'review') go({ name: startView() }, { replace: true });
+}
+// The view 'Year in review': listening time (compared with the year before), episodes, podcasts, days with listening, the longest run of
+// days in a row and new subscriptions; the podcast of the year and the top 5; the year by months and by weekdays; the record day, the
+// categories, the episode heard longest and the first episode of the year. At the bottom it can be hidden for this year (the settings
+// show it again).
+async function reviewView() {
+  const page = h('div', { class: 'page review' }); main.append(page);
+  const d = state.review;
+  if (!d) { page.append(h('div', { class: 'empty' }, t('stats.none'))); return; }
+  const fmt = (o) => new Intl.DateTimeFormat(LOC, o);
+  const monthS = (i) => fmt({ month: 'short' }).format(new Date(d.year, i, 1)), monthL = (i) => fmt({ month: 'long' }).format(new Date(d.year, i, 1));
+  // (1 January 2024 was a Monday; index 0 = Monday)
+  const wdS = (i) => fmt({ weekday: 'short' }).format(new Date(2024, 0, 1 + i)), wdL = (i) => fmt({ weekday: 'long' }).format(new Date(2024, 0, 1 + i));
+  const best = (a) => a.indexOf(Math.max(...a));
+  const tile = (label, value) => h('div', { class: 'rv-tile' }, h('div', { class: 'rv-v' }, value), h('div', { class: 'rv-l' }, label));
+  const bars = (vals, short, long) => {
+    const max = Math.max(...vals, 1);
+    return h('div', { class: 'rv-bars' }, vals.map((v, i) => h('div', { class: 'rv-bar' + (v === max && v > 0 ? ' top' : ''), title: long(i) + ': ' + fmtDur(v) },
+      h('b', null, h('i', { style: `height:${v > 0 ? Math.max(3, (v / max) * 100) : 0}%` })), h('span', null, short(i)))));
+  };
+  const openShow = (id) => { if (id && state.showById.has(id)) go({ name: 'show', id }); };
+  const epCard = (title, e) => h('div', { class: 'rv-card' }, h('h3', null, title),
+    h('div', { class: 'rv-ep', title: t('ep.play'), onclick: () => playEpisode(e.id) }, cover(e.image), h('div', null, h('div', { class: 't' }, e.title), h('div', { class: 'a' }, e.show || ''))));
+  const pct = d.prevYear > 0 ? Math.round(((d.seconds - d.prevYear) / d.prevYear) * 100) : null;
+  const cmp = pct === null ? '' : t(pct >= 0 ? 'rv.more' : 'rv.less', { p: Math.abs(pct), y: d.year - 1 });
+  const fav = d.topShows[0];
+  page.append(
+    h('div', { class: 'rv-hero' },
+      h('div', { class: 'rv-kicker' }, t('nav.review')),
+      h('h1', null, t('rv.title', { y: d.year })),
+      h('div', { class: 'rv-big' }, fmtDur(d.seconds)),
+      h('div', { class: 'rv-hsub' }, [t('rv.timeOf'), cmp].filter(Boolean).join(' · '))),
+    h('div', { class: 'rv-tiles' },
+      tile(t('stats.eps'), numFmt.format(d.episodes)), tile(t('stats.pods'), numFmt.format(d.podcasts)),
+      tile(t('rv.days'), numFmt.format(d.days)), tile(t('rv.streak'), numFmt.format(d.streak)),
+      d.newSubs ? tile(t('rv.newSubs'), numFmt.format(d.newSubs)) : null),
+    h('div', { class: 'rv-cols' },
+      fav ? h('div', { class: 'rv-card' }, h('h3', null, t('rv.topShow')),
+        h('div', { class: 'rv-fav', onclick: () => openShow(fav.id) }, cover(fav.image),
+          h('div', null, h('div', { class: 't' }, fav.title), h('div', { class: 'rv-note' }, fmtDur(fav.seconds) + ' · ' + t('info.epsCount', { n: fav.eps }))))) : null,
+      h('div', { class: 'rv-card' }, h('h3', null, t('rv.top5')),
+        d.topShows.map((r, i) => h('div', { class: 'rv-top', onclick: () => openShow(r.id) }, h('span', { class: 'n' }, i + 1), cover(r.image),
+          h('span', { class: 'tn' }, r.title), h('span', { class: 'tv' }, fmtDur(r.seconds)))))),
+    h('div', { class: 'rv-cols' },
+      h('div', { class: 'rv-card' }, h('h3', null, t('rv.months')), bars(d.months, monthS, monthL),
+        h('div', { class: 'rv-note' }, t('rv.bestMonth', { m: monthL(best(d.months)) }))),
+      h('div', { class: 'rv-card' }, h('h3', null, t('rv.weekdays')), bars(d.weekdays, wdS, wdL),
+        h('div', { class: 'rv-note' }, t('rv.bestDay', { d: wdL(best(d.weekdays)) })))),
+    h('div', { class: 'rv-cols' },
+      d.topDay ? h('div', { class: 'rv-card' }, h('h3', null, t('rv.topDay')),
+        h('div', { class: 'rv-v' }, fmt({ dateStyle: 'long' }).format(new Date(d.topDay.day + 'T12:00:00'))), h('div', { class: 'rv-note' }, fmtDur(d.topDay.seconds))) : null,
+      d.topCats.length ? h('div', { class: 'rv-card' }, h('h3', null, t('stats.topCats')),
+        h('div', { class: 'rv-chips' }, d.topCats.map((c) => h('span', { class: 'rv-chip' }, c.name + ' · ' + fmtDur(c.seconds))))) : null),
+    h('div', { class: 'rv-cols' }, d.topEp ? epCard(t('rv.topEp'), d.topEp) : null, d.first ? epCard(t('rv.first'), d.first) : null),
+    h('div', { class: 'rv-foot' }, h('span', { class: 'grow' }, t('rv.until')),
+      h('button', { class: 'btn sec sm', onclick: async () => { await saveSetting({ reviewHide: d.year }); toast(t('rv.hidden'), 6000); await loadReview(); } }, t('rv.hide'))));
+}
 // 'Discover' switched on/off in the settings: the sidebar entry (and the entry of the macOS menu) is shown or hidden
 function applyDiscoverUI() { buildNav(); highlightNav(); updateBadges(); updateMenu(); }
 // Show the statistics button (and the menu entry) only if statistics are enabled in the settings
-const applyStatsUI = () => { $('#btn-stats').classList.toggle('hidden', SET.stats === false); updateMenu(); };
+const applyStatsUI = () => { $('#btn-stats').classList.toggle('hidden', SET.stats === false); updateMenu(); loadReview(); };
 
 /* ================= macOS menu ================= */
 // Sends the texts of the menu bar in the UI language to the main process (see buildMacMenu in main.js), together with the switches for
@@ -2664,9 +2775,9 @@ function updateMenu() {
     view: k('view'), search: k('search'), stats: t('stats.open'), fullscreen: k('fullscreen'),
     playback: k('playback'), playPause: k('playPause'), back: t('p.back', { n: SET.skipBack }), fwd: t('p.fwd', { n: SET.skipFwd }),
     window: k('window'), minimize: k('minimize'), zoom: k('zoom'), front: k('front') };
-  for (const v of ['nowplaying', 'home', 'discover', 'shows', 'latest', 'playlists', 'saved', 'downloads']) labels[v] = t('nav.' + v);
+  for (const v of ['nowplaying', 'home', 'discover', 'shows', 'latest', 'playlists', 'saved', 'downloads', 'history', 'review']) labels[v] = t('nav.' + v);
   labels.help = k('help'); labels.helpItem = t('help.item');
-  api.setMenu({ labels, discoverOn: viewOn('discover'), homeOn: viewOn('home'), stats: SET.stats !== false });
+  api.setMenu({ labels, discoverOn: viewOn('discover'), homeOn: viewOn('home'), historyOn: viewOn('history'), stats: SET.stats !== false, review: !!state.review });
 }
 // Window 'About Podiverse' (menu on macOS, version line of the settings): the icon in the chosen color, name, version, description
 async function openAbout() {
@@ -2700,7 +2811,7 @@ if (api.platform !== 'darwin') document.addEventListener('keydown', (e) => {
   if (e.key === 'F1') { e.preventDefault(); menuCommand('help'); return; }
   if (!e.ctrlKey || e.altKey || e.metaKey) return;
   const inText = /INPUT|TEXTAREA/.test(document.activeElement.tagName) && !['range', 'checkbox'].includes(document.activeElement.type);
-  const views = NAV.filter((n) => n.id && viewOn(n.id)).map((n) => n.id);
+  const views = fixedViews().map((n) => n.id);
   const k = e.key.toLowerCase();
   let c = { f: 'search', ',': 'settings', n: 'addFeed', r: 'refresh' }[k];
   if (!c && /^[1-9]$/.test(k) && views[+k - 1]) c = 'nav:' + views[+k - 1];
@@ -2787,7 +2898,7 @@ function applyLang() {
 async function saveSetting(patch) { SET = { ...SET, ...(await api.settings.set(patch)) }; }
 // Settings window with six tabs; changes take effect immediately:
 //   Interface: language, appearance (system/light/dark), button color, the views 'Recommendations' (with or without podcasts from outside
-//              the subscriptions) and 'Discover' on/off, the view at program start
+//              the subscriptions), 'Discover' and 'History' on/off, the review of the year (only in its season), the view at program start
 //   Podcasts:  update interval, period of 'Latest episodes', update at startup, ask before unsubscribing, the podcast directories (Apple,
 //              Podcast Index or both), the podcasts hidden from 'Discover' and the recommendations (reset button, only while one of them is on
 //              and there are any)
@@ -2841,8 +2952,19 @@ async function openSettings() {
         if (state.route && !viewOn(state.route.name)) go({ name: startView() }, { replace: true });
         openSettings();
       } }), t('set.discover')),
+      // 'History' (on by default)
+      h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(viewOn('history') ? { checked: '' } : {}), onchange: async (ev) => {
+        await saveSetting({ historyOn: ev.target.checked }); applyDiscoverUI();
+        if (state.route && !viewOn(state.route.name)) go({ name: startView() }, { replace: true });
+        openSettings();
+      } }), t('set.historyOn')),
+      // The review of the year: only in its season and with statistics on; unchecked = hidden for this year
+      reviewYear() && SET.stats !== false ? h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.reviewHide !== reviewYear() ? { checked: '' } : {}), onchange: async (ev) => {
+        await saveSetting({ reviewHide: ev.target.checked ? 0 : reviewYear() }); await loadReview();
+        openSettings();
+      } }), t('set.review', { y: reviewYear() })) : null,
       // View at program start (the views that are switched on)
-      row(t('set.startView'), sel(viewOn(SET.startView || 'shows') ? SET.startView || 'shows' : 'shows', NAV.filter((n) => n.id && viewOn(n.id)).map((n) => [n.id, t(n.label)]), (v) => saveSetting({ startView: v })))),
+      row(t('set.startView'), sel(viewOn(SET.startView || 'shows') ? SET.startView || 'shows' : 'shows', fixedViews().map((n) => [n.id, t(n.label)]), (v) => saveSetting({ startView: v })))),
     // Tab 'Podcasts': update interval, period of 'Latest episodes', update at startup, ask before unsubscribing, hidden podcasts (reset only while 'Discover' or the outside recommendations are on and there are any)
     panel('pod',
       row(t('set.upd'), sel(SET.interval, INTERVAL_KEYS.map((k) => [k, t('set.upd' + k[0].toUpperCase() + k.slice(1))]), (v) => saveSetting({ interval: v }))),
@@ -3168,6 +3290,10 @@ setIcon('#btn-settings', 'gear', 20);
   UI_MARKS.push(['ui library', Date.now()]);
   await go({ name: firstView() }, { replace: true });
   UI_MARKS.push(['ui first view', Date.now()]);
+  // (after the first view: the review of the year is computed from the statistics and only adds an entry to the sidebar)
+  setTimeout(() => { loadReview(); setInterval(loadReview, 3600e3); }, 4000);
+  // macOS: the Intel version on a Mac with Apple silicon runs translated (Rosetta) - much slower; the universal version runs natively
+  if (SET.rosetta) toast(t('mac.rosetta'), 15000);
   // restore the last played episode (paused)
   try { const last = Number(localStorage.getItem('lastEp')); if (last) playEpisode(last, { autostart: false }); } catch {}
   api.startupTimes(UI_MARKS).catch(() => {});

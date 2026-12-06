@@ -84,6 +84,9 @@ function pscChapters(it) {
   return chs.length ? chs : null;
 }
 
+// Longest snippet of an episode description (2.1.0: 800 instead of 240 characters - the episode rows show two lines of it, and on a wide
+// screen two lines hold far more than 240 characters; the UI shortens it to what fits, see fitSnippet in app.js)
+const SNIP_MAX = 800;
 // Shortens a text to at most 'max' characters at a word boundary (never inside a word) and marks the cut with ' […]'
 function clip(text, max) {
   if (text.length <= max) return text;
@@ -315,7 +318,7 @@ function readFeed(doc) {
     episodes.push({
       guid,
       title: stripTags(txt(it.title)) || '(untitled)',
-      snippet: clip(stripTags(desc), 240),
+      snippet: clip(stripTags(desc), SNIP_MAX),
       description: desc.slice(0, 30000),
       pub: Number.isFinite(t) ? t : 0,
       duration: parseDuration(it['itunes:duration']),
@@ -363,4 +366,4 @@ function readFeedText(xml, prevHash) {
   return hash === prevHash ? { unchanged: true, hash } : { ...parse(xml), hash };
 }
 
-module.exports = { parse, parseOutlines, readFeedText, fingerprint, parseTime };
+module.exports = { parse, parseOutlines, readFeedText, fingerprint, parseTime, clip, stripTags, SNIP_MAX };
