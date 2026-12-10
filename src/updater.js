@@ -15,19 +15,27 @@
 //   { type: 'syncNow', id } / { type: 'syncFlush', id } merge and write now / write the own sync file now
 //   { type: 'syncSettings', id, data }                  new values of the synchronised settings (null = not synchronised)
 //   { type: 'gpConfig', cfg, reset } / { type: 'gpNow', id }  gpodder synchronisation on/off / synchronise now (see gpodder.js)
+//   { type: 'wpConfig', cfg }                           synchronisation through WordPress on (cfg = { base, user, deviceId, deviceName,
+//                                                       version, settings, secret }) or off (cfg null) - see wpsync.js
+//   { type: 'wpRegister', id, p } -> { code, expires, base, user, secret }  register this device (wpsync.register)
+//   { type: 'wpRepass', id, password } -> new key       new password after it was changed in WordPress
+//   { type: 'wpLeave', id } / { type: 'wpNow', id } / { type: 'wpFlush', id }  leave / synchronise now / write the own data now
 // Answers: { id, result } or { id, error }. Events in between: { event: 'progress', done, total } (refreshAll),
 // { event: 'autoDownload', ids } (new episodes of shows with automatic downloads), { event: 'newEpisodes', show, eps } (for the
 // notification, see refresh), { event: 'unreadable', url, text } (see loadFeed), { event: 'syncStatus', status } and
 // { event: 'syncApplied', eps, played } (values taken over from other devices, see sync.js), { event: 'syncSettings', values, ts }
-// (newer settings of another device), { event: 'gpStatus', status } (gpodder synchronisation).
+// (newer settings of another device), { event: 'gpStatus', status } (gpodder synchronisation), { event: 'wpStatus', status }
+// (synchronisation through WordPress; the same as syncStatus with kind 'wp', state, interval, base, user).
 const DB = require('./db');
 const Feeds = require('./feeds');
 const { readFeedText } = require('./feedparse');
 const Sync = require('./sync');
 const Gpodder = require('./gpodder');
+const Wp = require('./wpsync');
 const { net } = require('electron');
 
-let db = null, F = null, sync = null, gp = null;
+let db = null, F = null, sync = null, gp = null, wsync = null;
+const fetch = (url, opts) => net.fetch(url, opts);
 // gpodder synchronisation: a round every 15 minutes, and 2 minutes after a change here (sync_meta 'dirty'), at the earliest
 const GP_EVERY = 15 * 60e3, GP_AFTER_CHANGE = 2 * 60e3;
 let gpLast = 0, gpLastDirty = 0, gpTimer = null;
@@ -70,7 +78,9 @@ const jobs = {
     db.exec('PRAGMA busy_timeout=5000');
     F = Feeds.create({ db: () => db, userAgent, readFeed: async (text, prev) => readFeedText(text, prev), onUnreadable: (url, text) => post({ event: 'unreadable', url, text }) });
     sync = Sync.create({ db: () => db, F, post });
-    gp = Gpodder.create({ db: () => db, F, post, fetch: (url, opts) => net.fetch(url, opts) });
+    gp = Gpodder.create({ db: () => db, F, post, fetch });
+    // (the second instance of sync.js: the same merging, the data on the WordPress website)
+    wsync = Sync.create({ db: () => db, F, post, event: 'wpStatus' });
   },
   refresh: ({ show, force }) => refresh(show, force),
   async refreshAll({ ids, force }) {
@@ -80,13 +90,25 @@ const jobs = {
       try { await refresh(id, force); } catch { /* individual feeds are allowed to fail (the failure is recorded in the database) */ }
       post({ event: 'progress', done: ++done, total: ids.length });
     })));
-    sync.afterRefresh(); // new episodes may make values of other devices applicable
+    sync.afterRefresh(); wsync.afterRefresh(); // new episodes may make values of other devices applicable
     if (gp.status().on) { gpLast = Date.now(); gp.run(); } // (actions for episodes that were not known yet)
     return { done };
   },
   load: ({ url, opts }) => F.loadFeed(url, opts || {}),
   syncConfig: (m) => sync.configure(m.dir ? { dir: m.dir, deviceId: m.deviceId, deviceName: m.deviceName, version: m.version, settings: m.settings || null } : null),
-  syncSettings: (m) => sync.setSettings(m.data),
+  syncSettings: (m) => { sync.setSettings(m.data); wsync.setSettings(m.data); },
+  wpConfig: ({ cfg: c }) => wsync.configure(c ? { store: Wp.store(fetch, c), deviceId: c.deviceId, deviceName: c.deviceName, version: c.version,
+    settings: c.settings || null, info: { base: c.base, user: c.user } } : null),
+  wpRegister: ({ p }) => Wp.register(fetch, p),
+  async wpRepass({ password }) {
+    const st = wsync.store(); if (!st || st.kind !== 'wp') throw new Error('off');
+    const enc = await st.repass(password);
+    wsync.now();
+    return enc;
+  },
+  async wpLeave() { const st = wsync.store(); wsync.configure(null); if (st && st.kind === 'wp') await st.leave(); return true; },
+  wpNow: () => wsync.now(),
+  wpFlush: () => wsync.flush(),
   gpConfig(m) {
     gp.configure(m.cfg || null, !!m.reset);
     clearInterval(gpTimer); gpTimer = null;
@@ -111,6 +133,6 @@ process.parentPort.on('message', async ({ data: m }) => {
     const result = await jobs[m.type](m);
     if (m.id) post({ id: m.id, result });
   } catch (e) {
-    if (m.id) post({ id: m.id, error: String((e && e.message) || e) });
+    if (m.id) post({ id: m.id, error: e instanceof Wp.WpError ? e.code : String((e && e.message) || e) });
   }
 });

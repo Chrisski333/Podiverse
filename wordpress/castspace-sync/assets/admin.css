@@ -1,0 +1,16 @@
+/* CastSpace Sync - page "Synchronisation" */
+.castspace-sync .cs-intro { max-width: 760px; font-size: 14px; }
+.castspace-sync h3 { margin-top: 2em; }
+.castspace-sync .description { max-width: 760px; }
+.castspace-sync .cs-pw-msg { margin: 6px 0 0; min-height: 1.4em; }
+.castspace-sync .cs-pw-msg.cs-err { color: #b32d2e; }
+.castspace-sync .cs-code-form { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.castspace-sync .cs-code { font-family: Consolas, Monaco, monospace; font-size: 18px; letter-spacing: .12em; width: 11em; text-transform: uppercase; }
+.castspace-sync .cs-devices { max-width: 1100px; margin-top: 8px; }
+.castspace-sync .cs-devices form { margin: 0; }
+.castspace-sync .cs-role { display: inline-block; margin-right: 18px !important; } /* (WordPress sets the margins of labels in a form table with !important) */
+.castspace-sync .cs-users { min-width: 320px; }
+.castspace-sync .cs-slug { width: 14em; margin: 0 2px; }
+.castspace-sync .cs-danger { margin-top: 2em; max-width: 760px; }
+.castspace-sync .cs-danger summary { cursor: pointer; color: #b32d2e; }
+.castspace-sync .button-link-delete, .castspace-sync .link-delete { color: #b32d2e; }

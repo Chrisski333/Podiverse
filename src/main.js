@@ -107,6 +107,8 @@ const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
 // updateCheck = look for a new version of Podiverse (see the section 'Update notice'), updateLast = time of the last automatic check,
 // homeOn = the view 'Recommendations' is available, recExternal = it also recommends podcasts that are not subscribed (podcast directories),
 // dirSource = podcast directories of 'Discover' and the recommendations: 'both', 'apple' or 'pi' (Podcast Index),
+// wpUrl / wpUser / wpSecret = synchronisation through WordPress (see wpsync.js; '' = off): address of the plugin's interface, user name,
+// keys of this device (JSON { priv, pub, enc }, encrypted like gpPass - the password itself is not stored)
 // gpService / gpServer / gpUser / gpPass = gpodder synchronisation ('' = off, 'nextcloud' or 'gpodder'; see gpodder.js) - the password is stored
 // encrypted with the key store of the system (safeStorage), see gpPassword
 // startView = view shown at program start (see START_VIEWS), bundleIcon = color of the custom icon set on the macOS app (see setAppIcon)
@@ -117,7 +119,7 @@ const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
 const START_VIEWS = ['nowplaying', 'home', 'discover', 'shows', 'latest', 'playlists', 'saved', 'downloads', 'history'];
 // Allowed values of the download rules (days after playing, downloads per podcast, storage limit in GB)
 const DL_DAYS = [0, 1, 3, 7, 14, 30], DL_KEEP = [0, 1, 2, 3, 5, 10, 20], DL_GB = [0, 1, 2, 5, 10, 20, 50, 100];
-const DEFAULTS = { autoDeleteDays: 0, dlKeepN: 0, dlMaxGB: 0, dlNoMetered: false, dlTimeOn: false, dlFrom: '22:00', dlTo: '06:00', startView: 'shows', bundleIcon: '', gpService: '', gpServer: '', gpUser: '', gpPass: '', syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, homeOn: true, recExternal: true, dirSource: 'both', notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0, historyOn: true, histClear: 0, reviewHide: 0, snipV: 0 };
+const DEFAULTS = { autoDeleteDays: 0, dlKeepN: 0, dlMaxGB: 0, dlNoMetered: false, dlTimeOn: false, dlFrom: '22:00', dlTo: '06:00', startView: 'shows', bundleIcon: '', gpService: '', gpServer: '', gpUser: '', gpPass: '', wpUrl: '', wpUser: '', wpSecret: '', syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, homeOn: true, recExternal: true, dirSource: 'both', notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0, historyOn: true, histClear: 0, reviewHide: 0, snipV: 0 };
 // Settings that are synchronised across devices if syncSettings is on. Not synchronised are the ones that belong to a device: folders
 // (downloads, synchronisation), parallel downloads (depends on the connection), the device id and the times of the last updates.
 const SYNCED_SETTINGS = ['lang', 'theme', 'accent', 'accentChosen', 'skipBack', 'skipFwd', 'interval', 'onStart', 'autoDeleteDl', 'discoverOn',
@@ -185,6 +187,9 @@ function setSettings(p, save = true, opts = {}) {
   if (typeof p.gpServer === 'string' && p.gpServer.length < 500 && (p.gpServer === '' || /^https?:\/\//i.test(p.gpServer))) settings.gpServer = p.gpServer.trim();
   if (typeof p.gpUser === 'string' && p.gpUser.length < 200) settings.gpUser = p.gpUser.trim();
   if (typeof p.gpPass === 'string' && p.gpPass.length < 4000) settings.gpPass = p.gpPass;
+  if (typeof p.wpUrl === 'string' && p.wpUrl.length < 1000 && (p.wpUrl === '' || /^https?:\/\//i.test(p.wpUrl))) settings.wpUrl = p.wpUrl;
+  if (typeof p.wpUser === 'string' && p.wpUser.length < 200) settings.wpUser = p.wpUser;
+  if (typeof p.wpSecret === 'string' && p.wpSecret.length < 8000) settings.wpSecret = p.wpSecret;
   if (Number.isFinite(p.updateLast)) settings.updateLast = p.updateLast;
   // (2 = the snippets were made longer once, see resnipAll in cleaner.js)
   if (Number.isInteger(p.snipV)) settings.snipV = p.snipV;
@@ -211,6 +216,7 @@ const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, acce
   dlNoMetered: settings.dlNoMetered, dlTimeOn: settings.dlTimeOn, dlFrom: settings.dlFrom, dlTo: settings.dlTo, dirSource: settings.dirSource, piAvailable: PI.available(),
   historyOn: settings.historyOn, reviewHide: settings.reviewHide, rosetta: !!app.runningUnderARM64Translation,
   gpService: settings.gpService, gpServer: settings.gpServer, gpUser: settings.gpUser, gpHasPass: !!settings.gpPass,
+  wpUrl: settings.wpUrl, wpUser: settings.wpUser, wpOn: !!wpCfg(),
   systemLangs: [...app.getPreferredSystemLanguages(), app.getLocale()], version: app.getVersion() });
 // Start time of the program (for the delayed catch-up update)
 const STARTED = Date.now();
@@ -360,16 +366,18 @@ function startUpdater() {
     else if (m.event === 'syncApplied') syncApplied(m);
     else if (m.event === 'syncSettings') syncTakeSettings(m);
     else if (m.event === 'gpStatus') { gpStatus = m.status; send('gp:status', gpStatus); }
+    else if (m.event === 'wpStatus') { wpStatus = m.status; if (wpStatus.state && wpStatus.state !== 'pending') wpCode = null; send('wp:status', wpPublic()); }
   });
   updater.on('exit', () => {
     for (const j of upJobs.values()) j.reject(new Error('The update process stopped'));
     upJobs.clear(); updater = null;
     // the synchronisation runs in the update process: start it again if it stopped unexpectedly
-    if ((settings.syncDir || gpCfg()) && !quitting) setTimeout(() => { if (!updater && !quitting) startUpdater(); }, 5000);
+    if ((settings.syncDir || gpCfg() || wpCfg()) && !quitting) setTimeout(() => { if (!updater && !quitting) startUpdater(); }, 5000);
   });
   updater.postMessage({ type: 'init', db: path.join(app.getPath('userData'), 'podiverse.db'), userAgent: UA });
   if (settings.syncDir) updater.postMessage({ type: 'syncConfig', ...syncCfg() });
   if (gpCfg()) updater.postMessage({ type: 'gpConfig', cfg: gpCfg() });
+  if (wpCfg()) updater.postMessage({ type: 'wpConfig', cfg: wpCfg() });
 }
 // Sends a job to the update process and resolves with its result (rejects with its error)
 function updaterCall(type, args) {
@@ -538,7 +546,8 @@ let syncStatus = { on: false };
 const syncSettingsData = () => (settings.syncSettings ? { values: Object.fromEntries(SYNCED_SETTINGS.map((k) => [k, settings[k]])), ts: { ...settings.setTs } } : null);
 const syncCfg = () => ({ dir: settings.syncDir, deviceId: settings.deviceId, deviceName: os.hostname().replace(/\.local$/i, ''), version: app.getVersion(), settings: syncSettingsData() });
 // Passes changed settings (or that their synchronisation was switched on/off) to the update process
-function syncPushSettings() { if (settings.syncDir && updater) updaterCall('syncSettings', { data: syncSettingsData() }).catch(() => {}); }
+// (both ways of the synchronisation - folder and WordPress - get them)
+function syncPushSettings() { if ((settings.syncDir || settings.wpSecret) && updater) updaterCall('syncSettings', { data: syncSettingsData() }).catch(() => {}); }
 // Settings of another device that are newer than the ones here (event 'syncSettings' of the update process): take them over with their
 // time stamps and pass them on to the UI ('settings:changed')
 function syncTakeSettings(m) {
@@ -551,6 +560,62 @@ function syncTakeSettings(m) {
 function syncConfigure() {
   if (!settings.syncDir) { syncStatus = { on: false }; if (updater) updaterCall('syncConfig', { dir: '' }).catch(() => {}); return; }
   updaterCall('syncConfig', syncCfg()).catch(() => {});
+}
+/* ---------- Synchronisation through WordPress (plugin 'CastSpace Sync for WordPress') ---------- */
+// Runs in the update process like the synchronisation through a folder (a second instance of sync.js with the store of wpsync.js); here:
+// the registration, the keys of this device (encrypted with the key store of the system, like the gpodder password) and the state.
+// Registration: address, user name and password -> the update process derives the keys, creates the key pair of the device and a
+// registration code, which the user enters on the plugin's page in WordPress; until then the state is 'pending' (the code is kept here
+// in memory to show it again). The password is not stored: only the keys derived from it.
+let wpStatus = { on: false }, wpCode = null, wpSecretCache = null;
+const wpSecret = () => {
+  const v = settings.wpSecret || '';
+  if (!v) return null;
+  if (wpSecretCache && wpSecretCache.v === v) return wpSecretCache.o;
+  let o = null; try { o = JSON.parse(gpDecrypt(v)); } catch { /* key store not available any more: register anew */ }
+  wpSecretCache = { v, o }; return o;
+};
+function wpCfg() {
+  const sec = settings.wpUrl && settings.wpUser ? wpSecret() : null;
+  if (!sec || !sec.priv || !sec.enc) return null;
+  return { base: settings.wpUrl, user: settings.wpUser, deviceId: settings.deviceId, deviceName: os.hostname().replace(/\.local$/i, ''), version: app.getVersion(),
+    settings: syncSettingsData(), secret: { priv: sec.priv, enc: sec.enc } };
+}
+// State for the UI: the state of the update process and the registration code while waiting for it
+const wpPublic = () => ({ ...wpStatus, code: wpCode && wpCode.expires > Date.now() ? wpCode : null });
+function wpConfigure() {
+  const cfg = wpCfg();
+  if (!cfg) { wpStatus = { on: false }; wpCode = null; if (updater) updaterCall('wpConfig', { cfg: null }).catch(() => {}); return; }
+  updaterCall('wpConfig', { cfg }).catch(() => {});
+}
+// Registers this device (p = { url, user, password }). Answer: { status } with the code, or { error } (code of wpsync.js / the plugin).
+async function wpConnect(p) {
+  try {
+    const r = await updaterCall('wpRegister', { p: { url: String(p.url || ''), user: String(p.user || '').trim(), password: String(p.password || ''),
+      deviceId: settings.deviceId, name: os.hostname().replace(/\.local$/i, ''), platform: process.platform, app: 'Podiverse ' + app.getVersion() } });
+    setSettings({ wpUrl: r.base, wpUser: r.user, wpSecret: gpSeal(JSON.stringify(r.secret)) });
+    wpCode = { code: r.code, expires: r.expires };
+    wpStatus = { on: true, kind: 'wp', state: 'pending', base: r.base, user: r.user, devices: [] };
+    wpConfigure();
+    return { status: wpPublic(), settings: publicSettings() };
+  } catch (e) { return { error: String(e.message || e) }; }
+}
+// New password (it was changed in WordPress): the device proves it and keeps the new key of the data
+async function wpRepass(password) {
+  try {
+    const enc = await updaterCall('wpRepass', { password: String(password || '') });
+    const sec = wpSecret();
+    setSettings({ wpSecret: gpSeal(JSON.stringify({ ...sec, enc })) });
+    return { status: wpPublic() };
+  } catch (e) { return { error: String(e.message || e) }; }
+}
+// Switches the synchronisation through WordPress off; the device leaves (it is removed from the list in WordPress)
+async function wpOff() {
+  if (updater && wpCfg()) await Promise.race([updaterCall('wpLeave', {}), new Promise((r) => setTimeout(r, 5000))]).catch(() => {});
+  setSettings({ wpUrl: '', wpUser: '', wpSecret: '' });
+  wpStatus = { on: false }; wpCode = null;
+  if (updater) updaterCall('wpConfig', { cfg: null }).catch(() => {});
+  return { status: wpPublic(), settings: publicSettings() };
 }
 // Values of other devices were taken over: reload the views; downloads of episodes that became played may be deleted (setting
 // 'delete after playing'); the UI updates the position of the loaded episode (see 'sync:applied' in app.js)
@@ -1883,6 +1948,11 @@ function registerIpc() {
   ipcMain.handle('gp:set', async (_e, p) => ({ status: await gpSet(p || {}), settings: publicSettings() }));
   ipcMain.handle('gp:now', async () => { if (!gpCfg()) return gpStatus; try { return await updaterCall('gpNow', {}); } catch { return gpStatus; } });
   ipcMain.handle('gp:status', () => gpStatus);
+  ipcMain.handle('wp:connect', (_e, p) => wpConnect(p || {}));
+  ipcMain.handle('wp:repass', (_e, pw) => wpRepass(pw));
+  ipcMain.handle('wp:off', () => wpOff());
+  ipcMain.handle('wp:now', async () => { if (!wpCfg()) return wpPublic(); try { await updaterCall('wpNow', {}); } catch { /* state below */ } return wpPublic(); });
+  ipcMain.handle('wp:status', () => wpPublic());
   // Open links in the default browser - http(s) only, no other schemes
   handle('open:external', (url) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); });
 }
@@ -1970,7 +2040,7 @@ app.whenReady().then(async () => {
   // The synchronisation starts together with it (it runs in the update process)
   // (like the update at startup only once the first view is on screen: the first round of the synchronisation reads the files of the other
   // devices and writes their changes into the database - at the start the database belongs to the window and the UI)
-  afterUi(() => setTimeout(() => { if (settings.syncDir) syncConfigure(); if (gpCfg()) updaterCall('gpConfig', { cfg: gpCfg() }).catch(() => {}); }, 3000));
+  afterUi(() => setTimeout(() => { if (settings.syncDir) syncConfigure(); if (wpCfg()) wpConfigure(); if (gpCfg()) updaterCall('gpConfig', { cfg: gpCfg() }).catch(() => {}); }, 3000));
   setInterval(autoRefreshTick, 60e3);
   // Download rules: 20 seconds after the start and every 10 minutes; waiting automatic downloads are checked every minute
   setTimeout(() => applyDlRules().catch(() => {}), 20000); setInterval(() => applyDlRules().catch(() => {}), 600e3);
@@ -1987,7 +2057,7 @@ function startCleaner() {
       mark(m && m.done ? 'cleanup done' : 'cleanup failed'); if (startUi) writeStartupTimes();
       if (m && m.done && m.resnip != null) { setSettings({ snipV: 2 }); if (m.resnip) dataChanged('eps'); }
     });
-    c.postMessage({ db: path.join(app.getPath('userData'), 'podiverse.db'), dirs: [dirs.downloads, settings.downloadDir], started: T0, syncOn: !!settings.syncDir, resnip: settings.snipV < 2 });
+    c.postMessage({ db: path.join(app.getPath('userData'), 'podiverse.db'), dirs: [dirs.downloads, settings.downloadDir], started: T0, syncOn: !!(settings.syncDir || settings.wpSecret), resnip: settings.snipV < 2 });
   } catch (e) { console.warn('cleanup:', e.message); }
 }
 // Second program start: restore and focus the existing window
@@ -1997,13 +2067,14 @@ app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(
 // macOS: click on the dock icon without a window -> new window
 app.on('activate', () => { if (win) win.show(); else if (db) createWindow(); });
 // On quit: close the database cleanly (and set it to null first so that no late requests access it)
-// With the synchronisation on, the own sync file is written first (at most 3 seconds), so that the other devices get the last changes.
+// With the synchronisation on (folder or WordPress), the own sync file is written first (at most 3 seconds), so that the other devices get the last changes.
 let syncFlushed = false;
 app.on('before-quit', (e) => {
   quitting = true;
-  if (settings.syncDir && updater && !syncFlushed) {
+  if ((settings.syncDir || wpCfg()) && updater && !syncFlushed) {
     e.preventDefault(); syncFlushed = true;
-    Promise.race([updaterCall('syncFlush', {}), new Promise((r) => setTimeout(r, 3000))]).catch(() => {}).finally(() => app.quit());
+    const jobs = [settings.syncDir && updaterCall('syncFlush', {}), wpCfg() && updaterCall('wpFlush', {})].filter(Boolean);
+    Promise.race([Promise.allSettled(jobs), new Promise((r) => setTimeout(r, 3000))]).catch(() => {}).finally(() => app.quit());
     return;
   }
   if (updater) updater.kill(); const d = db; db = null; try { d && d.close(); } catch {}

@@ -3000,7 +3000,7 @@ async function openSettings() {
       h('label', { class: 'set-check' }, h('input', { type: 'checkbox', ...(SET.stats !== false ? { checked: '' } : {}), onchange: async (ev) => { await saveSetting({ stats: ev.target.checked }); applyStatsUI(); } }), t('set.stats')),
       updateSection()),
     // Tab 'Sync': synchronisation across devices (folder) and with podcast apps (gpodder)
-    panel('sync', await syncSection(), await gpodderSection()),
+    panel('sync', await syncSection(), await wordpressSection(), await gpodderSection()),
     h('div', { class: 'set-ver' }, h('button', { class: 'link-btn', title: t('menu.about'), onclick: openAbout }, 'Podiverse ' + (SET.version || ''))));
   overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
 }
@@ -3212,6 +3212,83 @@ async function gpodderSection() {
     state);
 }
 api.on('gp:status', (st) => { gpStatus = st; if (gpPaint) gpPaint(); });
+// Section 'WordPress' of the tab 'Sync' (plugin 'CastSpace Sync for WordPress', see wpsync.js and main.js). Off: address, user name,
+// password, 'Register device'. Then by state: 'pending' - the registration code to enter in WordPress (or, if it is no longer known or
+// expired, 'Register again'); 'active' - user, last round, other devices, interval set in WordPress, 'Synchronise now'; 'password' - the
+// password was changed in WordPress: field for the new one; 'removed' / 'forbidden' - explanation and 'Register again'. Always 'Disconnect'.
+const WP_ERRORS = ['bad_url', 'https', 'not_found', 'network', 'invalid_login', 'forbidden', 'no_password', 'blocked', 'version', 'bad_signature', 'too_large'];
+const wpErr = (e) => (WP_ERRORS.includes(e) ? t('wp.e.' + e) : t('wp.err', { e }));
+let wpStatus = { on: false }, wpPaint = null;
+async function wordpressSection() {
+  const [st, cur] = await Promise.all([api.wordpress.status(), api.settings.get()]);
+  wpStatus = st || wpStatus; SET = { ...SET, ...cur };
+  let form = false; // (registration form shown again: 'Register again')
+  const box = h('div');
+  const field = (label, el) => h('div', { class: 'set-row' }, h('label', { class: 'set-l' }, t(label)), el);
+  const msg = (text, err) => h('div', { class: 'sync-state' + (err ? ' err' : '') }, text);
+  function registerForm() {
+    const url = h('input', { class: 'inp', type: 'url', spellcheck: 'false', placeholder: 'https://example.org', value: SET.wpUrl || '' });
+    const user = h('input', { class: 'inp', type: 'text', spellcheck: 'false', autocomplete: 'off', value: SET.wpUser || '' });
+    const pass = h('input', { class: 'inp', type: 'password', autocomplete: 'new-password' });
+    const state = msg('');
+    const go = h('button', { class: 'btn sm', onclick: async (ev) => {
+      if (!url.value.trim() || !user.value.trim() || !pass.value) { state.classList.add('err'); state.textContent = t('wp.empty'); return; }
+      const b = ev.currentTarget; b.disabled = true; state.classList.remove('err'); state.textContent = t('wp.working');
+      const r = await api.wordpress.connect({ url: url.value, user: user.value, password: pass.value });
+      b.disabled = false;
+      if (r.error) { state.classList.add('err'); state.textContent = wpErr(r.error); return; }
+      pass.value = ''; SET = { ...SET, ...r.settings }; wpStatus = r.status; form = false; paint();
+    } }, t('wp.connect'));
+    pass.onkeydown = (ev) => { if (ev.key === 'Enter') go.click(); };
+    return [field('wp.url', url), field('wp.user', user), field('wp.pass', pass), h('div', { class: 'btns' }, go,
+      form ? h('button', { class: 'btn sec sm', onclick: () => { form = false; paint(); } }, t('info.cancel')) : null), state];
+  }
+  function paint() {
+    const S = wpStatus || {};
+    const again = h('button', { class: 'btn sm', onclick: () => { form = true; paint(); } }, t('wp.reregister'));
+    const off = h('button', { class: 'btn sec sm', onclick: async () => { const r = await api.wordpress.off(); SET = { ...SET, ...r.settings }; wpStatus = r.status; form = false; paint(); } }, t('wp.off'));
+    let body;
+    if (!SET.wpOn || form) body = registerForm();
+    else if (S.state === 'pending' || S.state === 'unknown' || !S.state) {
+      body = S.code
+        ? [h('div', { class: 'wp-code-l' }, t('wp.codeH')), h('div', { class: 'wp-code', 'aria-live': 'polite' }, S.code.code),
+          h('div', { class: 'set-desc' }, t('wp.codeHint', { t: new Date(S.code.expires).toLocaleTimeString(LOC, { hour: '2-digit', minute: '2-digit' }) })),
+          msg(S.error && S.state !== 'pending' ? wpErr(S.error) : t('wp.waiting'), S.error && S.state !== 'pending'), h('div', { class: 'btns' }, off)]
+        : [msg(S.state === 'pending' ? t('wp.noCode') : t('wp.waiting')), h('div', { class: 'btns' }, again, off)];
+    } else if (S.state === 'password') {
+      const pass = h('input', { class: 'inp', type: 'password', autocomplete: 'new-password' });
+      const state = msg(t('wp.password'), true);
+      const ok = h('button', { class: 'btn sm', onclick: async (ev) => {
+        if (!pass.value) return;
+        const b = ev.currentTarget; b.disabled = true; state.classList.remove('err'); state.textContent = t('wp.working');
+        const r = await api.wordpress.repass(pass.value);
+        b.disabled = false;
+        if (r.error) { state.classList.add('err'); state.textContent = wpErr(r.error); return; }
+        wpStatus = r.status; paint(); toast(t('set.syncDone'));
+      } }, t('wp.confirm'));
+      pass.onkeydown = (ev) => { if (ev.key === 'Enter') ok.click(); };
+      body = [state, field('wp.pass', pass), h('div', { class: 'btns' }, ok, off)];
+    } else if (S.state === 'removed' || S.state === 'forbidden') {
+      body = [msg(t(S.state === 'removed' ? 'wp.removed' : 'wp.forbidden'), true), h('div', { class: 'btns' }, again, off)];
+    } else {
+      const others = (S.devices || []).map((d) => `${d.name} (${relTime(d.written)})`);
+      const err = S.error ? wpErr(S.error) : null;
+      body = [h('div', { class: 'set-desc' }, t('wp.active', { u: S.user || SET.wpUser, a: (S.base || SET.wpUrl || '').replace(/^https?:\/\//, '').replace(/\/(wp-json\/.*|\?rest_route=.*)$/, '') })),
+        msg(err || (S.at ? t('set.syncLast', { t: relTime(S.at) }) : t('set.syncNever')), !!err),
+        h('div', { class: 'set-desc' }, others.length ? t('set.syncDevices', { d: others.join(', ') }) : t('set.syncNoDevices')),
+        S.interval ? h('div', { class: 'set-desc' }, (S.interval === 1 ? t('wp.interval1') : t('wp.interval', { n: S.interval }))) : null,
+        h('div', { class: 'btns' }, h('button', { class: 'btn sm', onclick: async (ev) => {
+          ev.currentTarget.disabled = true; wpStatus = (await api.wordpress.now()) || wpStatus; paint();
+          if (!wpStatus.error) toast(t('set.syncDone'));
+        } }, t('set.syncNow')), off)];
+    }
+    box.replaceChildren(...body.flat().filter(Boolean));
+  }
+  wpPaint = () => { if (box.isConnected) paint(); else wpPaint = null; };
+  paint();
+  return h('div', { class: 'wp-sec' }, h('div', { class: 'set-h' }, t('wp.title')), h('div', { class: 'set-desc' }, t('wp.intro')), box);
+}
+api.on('wp:status', (st) => { wpStatus = st; if (wpPaint) wpPaint(); });
 // Settings of another device were taken over (synchronisation of settings): apply them like a change made here
 api.on('settings:changed', (s) => {
   const langBefore = SET.lang;

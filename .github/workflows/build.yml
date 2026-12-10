@@ -21,7 +21,8 @@ on:
     - cron: '17 3 * * *'   # daily clean-up only (see the job 'cleanup')
 
 jobs:
-  # Creates the release of the version in package.json (if it does not exist yet), so that the three builds can upload into it
+  # Creates the release of the version in package.json (if it does not exist yet), so that the three builds can upload into it, and
+  # uploads the WordPress plugin (castspace-sync.zip)
   prepare:
     # Branch pushes only build when asked for with "[build]" in the commit message; the daily schedule only cleans up
     if: github.event_name != 'schedule' && (github.event_name != 'push' || startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '[build]'))
@@ -44,6 +45,10 @@ jobs:
             gh release create "$TAG" --target "$GITHUB_SHA" --title "Podiverse ${TAG#v}" \
               --notes "Podiverse ${TAG#v} – built from commit ${GITHUB_SHA::7}. Not signed: on macOS open the app the first time with right click → Open; Windows SmartScreen may warn."
           fi
+          # The WordPress plugin 'CastSpace Sync for WordPress' (folder wordpress/castspace-sync) as a zip to install in WordPress
+          # (Plugins → Add New → Upload Plugin); the zip holds the folder castspace-sync, as WordPress expects
+          (cd wordpress && zip -qr ../castspace-sync.zip castspace-sync)
+          gh release upload "$TAG" castspace-sync.zip --clobber
 
   build:
     needs: prepare

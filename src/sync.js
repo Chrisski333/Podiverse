@@ -1,6 +1,10 @@
 'use strict';
 // Synchronisation across devices through a folder that a sync service (iCloud Drive, OneDrive, Dropbox, Google Drive, Nextcloud,
-// Syncthing, ...) keeps the same on all devices - no own server needed. Runs in the update process (updater.js).
+// Syncthing, ...) keeps the same on all devices - no own server needed - or through a WordPress website with the plugin 'CastSpace Sync'
+// (see wpsync.js: the same files, end-to-end encrypted). Runs in the update process (updater.js); the two ways can run side by side,
+// each with its own instance of this module. Only the storage differs ('store': folderStore below or the store of wpsync.js):
+//   write(gz) the own file · list() the files of the other devices with a key that changes with their content · read(name) one of them ·
+//   timing() the rounds · state 'active' or (WordPress) 'pending' / 'password' / 'removed' / 'forbidden' · check() asks for the state
 //
 // How it works:
 //   - Every device writes only its own file '<device id>.json.gz' into the folder and reads the files of the other devices. As no two
@@ -48,7 +52,9 @@ const REFRESH_GAP = 3600e3, LOAD_RETRY = 3600e3;
 function create(ctx) {
   const { F, post } = ctx;
   const db = () => ctx.db();
-  let cfg = null; // { dir, deviceId, deviceName, version, settings }
+  let cfg = null; // { dir or store, deviceId, deviceName, version, settings, info }
+  let store = null; // storage of the files (see the top of this file)
+  let stateAt = 0; // time the state of a store that is not active was last asked for
   let settingsChanged = false; // the synchronised settings changed since the own file was written
   let timer = null, watcher = null, watchTimer = null;
   let chain = Promise.resolve();
@@ -62,10 +68,11 @@ function create(ctx) {
   let status = { on: false };
 
   const meta = (k) => { const r = db().prepare('SELECT v FROM sync_meta WHERE k=?').get(k); return r ? r.v : 0; };
-  const setStatus = (p) => { status = { ...status, ...p }; post({ event: 'syncStatus', status }); };
-  const ownFile = () => cfg.deviceId + '.json.gz';
+  const event = ctx.event || 'syncStatus';
+  const setStatus = (p) => { status = { ...status, ...p }; post({ event, status }); };
   // Runs the sync steps one after another (never two at the same time)
-  const run = (fn) => (chain = chain.then(fn).catch((e) => setStatus({ error: String((e && e.message) || e) })));
+  // (an error of a WordPress store may also change its state, e.g. 'removed' - it is passed on with the error)
+  const run = (fn) => (chain = chain.then(fn).catch((e) => setStatus({ error: (e && e.code) || String((e && e.message) || e), ...(store ? { state: store.state } : {}) })));
 
   /* ---------- Writing the own file ---------- */
   function snapshot() {
@@ -95,39 +102,30 @@ function create(ctx) {
     const data = snapshot();
     const body = JSON.stringify(data);
     const hash = crypto.createHash('sha1').update(body).digest('hex');
-    const file = path.join(cfg.dir, ownFile());
     lastExportDirty = dirty; lastExportAt = Date.now(); settingsChanged = false;
-    if (hash === lastHash && fs.existsSync(file)) return;
+    if (hash === lastHash && store.exists()) return;
     const doc = { format: FORMAT, app: 'Podiverse', version: cfg.version, device: { id: cfg.deviceId, name: cfg.deviceName, platform: process.platform }, written: Date.now(), ...data };
-    const gz = zlib.gzipSync(JSON.stringify(doc));
-    await fsp.mkdir(cfg.dir, { recursive: true });
-    const tmp = path.join(cfg.dir, '.' + cfg.deviceId + '.tmp');
-    await fsp.writeFile(tmp, gz);
-    // (on Windows a sync service may hold the old file for a moment - then it is overwritten directly)
-    try { await fsp.rename(tmp, file); } catch { await fsp.writeFile(file, gz); await fsp.rm(tmp, { force: true }); }
+    await store.write(zlib.gzipSync(JSON.stringify(doc)));
     lastHash = hash;
     setStatus({ at: Date.now(), error: null });
   }
 
   /* ---------- Reading the files of the other devices ---------- */
   async function readOthers() {
-    const names = await fsp.readdir(cfg.dir);
-    // iCloud (macOS): files that are only in the cloud are requested; they are read on one of the next rounds
-    if (process.platform === 'darwin') {
-      for (const n of names) { const m = ICLOUD_RE.exec(n); if (m && m[1] !== ownFile()) execFile('brctl', ['download', path.join(cfg.dir, m[1])], () => {}); }
-    }
     let changed = false;
     const present = new Set();
-    for (const n of names) {
-      if (!FILE_RE.test(n) || n === ownFile()) continue;
+    for (const { name: n, key } of await store.list()) {
       present.add(n);
-      let st; try { st = await fsp.stat(path.join(cfg.dir, n)); } catch { continue; }
-      const key = st.mtimeMs + ':' + st.size, old = files.get(n);
+      const old = files.get(n);
       if (old && old.key === key) continue;
       try {
-        const doc = JSON.parse(zlib.gunzipSync(await fsp.readFile(path.join(cfg.dir, n))));
+        const doc = JSON.parse(zlib.gunzipSync(await store.read(n)));
         if (doc && doc.format === FORMAT && Array.isArray(doc.shows) && Array.isArray(doc.eps)) { files.set(n, { key, doc }); changed = true; }
-      } catch { /* still being written or downloaded by the sync service: read again next time */ }
+      } catch (e) {
+        // still being written or downloaded by the sync service: read again next time. (WordPress: data that cannot be decrypted - another
+        // password - is skipped; the device sends it again once it knows the new password.)
+        if (e && ['unknown_device', 'password', 'forbidden', 'pending'].includes(e.code)) throw e;
+      }
     }
     for (const n of [...files.keys()]) if (!present.has(n)) { files.delete(n); }
     const devices = [...files.values()].map(({ doc }) => ({ name: String((doc.device && doc.device.name) || '?').slice(0, 100), platform: doc.device && doc.device.platform, written: doc.written || 0, version: doc.version || '' }))
@@ -352,41 +350,90 @@ function create(ctx) {
     post({ event: 'syncSettings', values, ts });
   }
 
+  /* ---------- Storage in a folder ---------- */
+  // Files '<device id>.json.gz' in the folder; the key of a file is its time and size
+  function folderStore(dir, deviceId) {
+    const own = deviceId + '.json.gz', file = path.join(dir, own);
+    return {
+      kind: 'folder', state: 'active',
+      exists: () => fs.existsSync(file),
+      async write(gz) {
+        await fsp.mkdir(dir, { recursive: true });
+        const tmp = path.join(dir, '.' + deviceId + '.tmp');
+        await fsp.writeFile(tmp, gz);
+        // (on Windows a sync service may hold the old file for a moment - then it is overwritten directly)
+        try { await fsp.rename(tmp, file); } catch { await fsp.writeFile(file, gz); await fsp.rm(tmp, { force: true }); }
+      },
+      async list() {
+        const names = await fsp.readdir(dir);
+        // iCloud (macOS): files that are only in the cloud are requested; they are read on one of the next rounds
+        if (process.platform === 'darwin') {
+          for (const n of names) { const m = ICLOUD_RE.exec(n); if (m && m[1] !== own) execFile('brctl', ['download', path.join(dir, m[1])], () => {}); }
+        }
+        const out = [];
+        for (const n of names) {
+          if (!FILE_RE.test(n) || n === own) continue;
+          try { const st = await fsp.stat(path.join(dir, n)); out.push({ name: n, key: st.mtimeMs + ':' + st.size }); } catch { /* gone */ }
+        }
+        return out;
+      },
+      read: (n) => fsp.readFile(path.join(dir, n)),
+      timing: () => ({ exportDelay: EXPORT_DELAY, maxWait: EXPORT_MAX_WAIT, poll: IMPORT_POLL, minGap: 0 }),
+    };
+  }
+
   /* ---------- Control ---------- */
   async function tick() {
     if (!cfg) return;
-    const dirty = meta('dirty'), now = Date.now();
-    if (settingsChanged || (dirty > lastExportDirty && (now - dirty >= EXPORT_DELAY || now - lastExportAt >= EXPORT_MAX_WAIT))) await run(exportNow);
-    if (now - lastImportPoll >= IMPORT_POLL) await run(importNow);
+    const now = Date.now();
+    // A store that is not active (WordPress: waiting for the registration code, new password, removed) is only asked for its state - while
+    // waiting for the code every 5 seconds, otherwise every minute; once it is active, the synchronisation begins
+    if (store.state !== 'active') {
+      if (now - stateAt < (store.state === 'pending' || store.state === 'unknown' ? 5e3 : 60e3)) return;
+      stateAt = now;
+      await run(async () => { await store.check(); setStatus({ state: store.state, interval: store.interval, expires: store.expires || 0, error: null }); });
+      if (store.state === 'active') { lastImportPoll = 0; lastHash = null; forceApply = true; await run(async () => { await importNow(); await exportNow(); }); }
+      return;
+    }
+    const T = store.timing(), dirty = meta('dirty');
+    if ((settingsChanged || (dirty > lastExportDirty && (now - dirty >= T.exportDelay || now - lastExportAt >= T.maxWait))) && now - lastExportAt >= T.minGap) await run(exportNow);
+    if (now - lastImportPoll >= T.poll) await run(importNow);
   }
   function stop() {
     clearInterval(timer); timer = null; clearTimeout(watchTimer);
     if (watcher) { try { watcher.close(); } catch {} watcher = null; }
   }
-  // Switches the synchronisation on (c = { dir, deviceId, deviceName, version }) or off (c.dir empty)
+  // Switches the synchronisation on (c = { dir or store, deviceId, deviceName, version, settings, info }) or off (null / c.dir empty)
   function configure(c) {
     stop();
-    cfg = c && c.dir ? c : null;
-    files.clear(); lastHash = null; lastExportDirty = -1; lastImportPoll = 0;
-    if (!cfg) { status = { on: false }; post({ event: 'syncStatus', status }); return; }
-    status = { on: true, dir: cfg.dir, at: 0, error: null, devices: [] };
-    try {
-      fs.mkdirSync(cfg.dir, { recursive: true });
-      watcher = fs.watch(cfg.dir, () => { clearTimeout(watchTimer); watchTimer = setTimeout(() => run(importNow), 2000); });
-      watcher.on('error', () => {});
-    } catch (e) { setStatus({ error: e.code || String(e.message || e) }); }
+    cfg = c && (c.dir || c.store) ? c : null;
+    files.clear(); lastHash = null; lastExportDirty = -1; lastImportPoll = 0; stateAt = 0;
+    if (!cfg) { store = null; status = { on: false }; post({ event, status }); return; }
+    store = cfg.store || folderStore(cfg.dir, cfg.deviceId);
+    status = { on: true, kind: store.kind, dir: cfg.dir || '', ...(cfg.info || {}), state: store.state, at: 0, error: null, devices: [] };
+    if (store.kind === 'folder') {
+      try {
+        fs.mkdirSync(cfg.dir, { recursive: true });
+        watcher = fs.watch(cfg.dir, () => { clearTimeout(watchTimer); watchTimer = setTimeout(() => run(importNow), 2000); });
+        watcher.on('error', () => {});
+      } catch (e) { setStatus({ error: e.code || String(e.message || e) }); }
+      run(async () => { await importNow(); await exportNow(); });
+    }
     timer = setInterval(tick, TICK);
-    run(async () => { await importNow(); await exportNow(); });
+    if (store.state !== 'active') tick();
   }
   return {
     configure,
     // Merge and write right away ('Synchronise now')
-    now: () => run(async () => { forceApply = true; await importNow(); await exportNow(); }).then(() => status),
+    now: () => (store && store.state !== 'active' ? run(async () => { await store.check(); setStatus({ state: store.state }); }) : Promise.resolve())
+      .then(() => (store && store.state === 'active' ? run(async () => { forceApply = true; await importNow(); await exportNow(); }) : null)).then(() => status),
+    // The store (WordPress: new password, leaving)
+    store: () => store,
     // New values of the synchronised settings (data = { values, ts }, or null = settings are not synchronised); written with the next round
     // (switched on: the settings of the other devices are merged with the next round, even if their files did not change)
     setSettings: (data) => { if (cfg) { if (data && !cfg.settings) forceApply = true; cfg.settings = data || null; settingsChanged = true; } },
     // Write the own file now (before quitting)
-    flush: () => run(exportNow),
+    flush: () => (store && store.state === 'active' ? run(exportNow) : Promise.resolve()),
     // After a full update new episodes may be known: merge again with the next round
     afterRefresh: () => { if (cfg) { forceApply = true; run(importNow); } },
     status: () => status,

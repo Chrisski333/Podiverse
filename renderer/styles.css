@@ -440,6 +440,8 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 .sync-state { font-size: 13px; margin-top: 4px; }
 .set-panel[data-tab="sync"] .set-row:first-child { border-top: 0; }
 .sync-state.err { color: #d33; }
+.wp-code-l { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; opacity: .7; margin-top: 10px; }
+.wp-code { font: 600 30px/1.2 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .12em; margin: 4px 0 6px; user-select: all; }
 /* Explanation below the options of a settings tab */
 .set-hint { color: var(--fg2); font-size: 12.5px; padding-top: 12px; margin-top: 8px; border-top: 1px solid var(--line); }
 

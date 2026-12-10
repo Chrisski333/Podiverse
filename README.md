@@ -34,7 +34,7 @@ npm run icon         # regenerate build/icon.png
 
 All three platforms can also be built on GitHub: the workflow `.github/workflows/build.yml` (Actions tab -> "Build" -> "Run workflow",
 or push a tag such as `v1.5.1`, or push to a `main-*` branch with `[build]` in the commit message) builds macOS (one universal app for Apple silicon and Intel),
-Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v2.1.0`; building a version again
+Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v2.2.0`; building a version again
 replaces its files). Releases do not use the storage for Actions artifacts. The newest release is kept; older ones are deleted 7 days
 after a newer one appeared, at most 10 are kept (also daily, once the workflow is on the default branch).
 
@@ -167,6 +167,18 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   wins (time stamps set by database triggers). Podcasts subscribed elsewhere are loaded, episodes not known yet are fetched by updating
   their podcast. The own file is written 10 s after a change (while playing at most every 2 minutes) and when quitting; the other files
   are read when the folder reports a change and every minute. iCloud files that are only in the cloud are requested (macOS).
+- **Synchronisation through WordPress** (settings, tab "Sync", next to the folder; since 2.2.0): the plugin "CastSpace Sync for
+  WordPress" (`wordpress/castspace-sync`, attached to every release as `castspace-sync.zip`) turns an own WordPress website into the sync
+  server. Each WordPress user has their own synchronisation; the plugin's page (Settings → Synchronisation) sets the sync password, lists
+  the registered devices (remove = the device has to be registered again), the address, the interval (1-60 minutes, to lower the load of
+  the server), the largest data per device and who may synchronise (roles and/or single users). In the app: address, user name and sync
+  password -> the app shows a registration code that is entered in WordPress; only then does the device get access. End-to-end encrypted:
+  from the password the app (and the plugin's page, in the browser) derive with PBKDF2 (600,000 rounds) a key that proves the password
+  (WordPress stores only a hash of it) and a key that encrypts the sync file with AES-256-GCM, which never leaves the devices. Every
+  device has an Ed25519 key pair and signs every request (time stamps strictly increasing, no replay). A new password in WordPress
+  deletes the stored data; every device asks for the new password and sends its data again. The keys of the device are stored with the
+  key store of the system (safeStorage), the password itself not at all. Runs in the update process as a second instance of `src/sync.js`
+  with the storage of `src/wpsync.js`. Plugin languages: the same as the app (`languages/*.po/.mo`).
 - **Sync with podcast apps (gpodder protocol)** (settings, tab "Sync"): subscriptions and playback positions with apps on other
   devices such as AntennaPod (Android) - through a Nextcloud with the app "GPodder Sync" or gpodder.net / a compatible server (e.g.
   oPodSync). Runs in the update process (`src/gpodder.js`): every 15 minutes, 2 minutes after a change, after a full update and on request.
@@ -247,7 +259,8 @@ src/netkind.js     kind of the internet connection (Wi-Fi/LAN or metered) for th
 src/podcastindex.js client of the Podcast Index directory (signed requests, search, trending)
 src/extras.js      chapters and transcripts: loading (with cache), reading (JSON, ID3, WebVTT, SRT, HTML)
 src/gpodder.js     synchronisation with podcast apps via the gpodder protocol (Nextcloud GPodder Sync, gpodder.net)
-src/sync.js        synchronisation across devices through a shared folder (runs in the update process)
+src/sync.js        synchronisation across devices through a shared folder or WordPress (runs in the update process)
+src/wpsync.js      storage, keys and registration of the synchronisation through WordPress (plugin, see wordpress/)
 src/feeds.js       loading and storing feeds (network, encoding, database, duplicates, moved/unreachable feeds)
 src/feedparse.js   reading and repairing feeds and OPML files
 src/db.js          SQLite schema and queries (node:sqlite)
@@ -257,6 +270,7 @@ src/feedworker.js  worker thread of the main process for feedparse.js
 src/preload.js     narrow, secured API for the UI
 renderer/          UI (index.html, styles.css, app.js, i18n-a.js/i18n-b.js = translations, artworker.js = cover resizing)
 tools/make-icon.js generates the icon
+wordpress/castspace-sync/  WordPress plugin "CastSpace Sync for WordPress" (PHP, REST interface, settings page, translations)
 ```
 
 ## Conventions
