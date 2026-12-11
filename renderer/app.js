@@ -1,22 +1,22 @@
-// Podiverse - user interface (runs in the renderer process, in the window's web page renderer/index.html).
+// CastSpace - user interface (runs in the renderer process, in the window's web page renderer/index.html).
 // The file is divided into sections:
 //   Helpers · Language · Virtual list · State · Navigation · Episode row · Menus · Show filter · Views · Player · Queue ·
 //   Events from the main process · Sidebar buttons · OPML import/export · Search · Add a feed · Podcast information · Statistics · Settings · Initialisation
 // There is no framework: the UI is built from DOM elements with the small function h(). All data comes via
-// window.podiverse (preload.js) from the main process. Texts are not in the code but in the translation files i18n-a.js / i18n-b.js and
+// window.castspace (preload.js) from the main process. Texts are not in the code but in the translation files i18n-a.js / i18n-b.js and
 // are retrieved with t('key').
 'use strict';
 const routeName = () => { try { return state.route.name; } catch { return 'start'; } };
 // Long tasks of the UI (over 200 ms) go into the performance log of the main process (perf-log.json, see perfLog in main.js)
 try {
   new PerformanceObserver((list) => {
-    for (const en of list.getEntries()) if (en.duration > 200) window.podiverse.perf(routeName(), en.duration).catch(() => {});
+    for (const en of list.getEntries()) if (en.duration > 200) window.castspace.perf(routeName(), en.duration).catch(() => {});
   }).observe({ type: 'longtask', buffered: true });
 } catch { /* not supported */ }
 // Start-up times of the UI (sent to the main process at the end of init, see 'app:startup' in main.js)
 const UI_MARKS = [['ui script', Date.now()]];
 // Interface to the main process (see preload.js)
-const api = window.podiverse;
+const api = window.castspace;
 // Shorthand for document.querySelector
 const $ = (s, r = document) => r.querySelector(s);
 // On macOS there is a title bar with embedded window buttons: the class 'mac' makes room for it (see styles.css)
@@ -104,8 +104,8 @@ api.on('art:resize', ({ id, data }) => {
     artWorker.postMessage({ id, data }, [data.buffer]);
   } catch { api.artDone(id, null); }
 });
-// Address of a cover via the custom protocol podiverse-art:// (the main process loads and caches the image, see above for the resizing)
-const art = (url) => (url ? `podiverse-art://a/?u=${encodeURIComponent(url)}` : '');
+// Address of a cover via the custom protocol castspace-art:// (the main process loads and caches the image, see above for the resizing)
+const art = (url) => (url ? `castspace-art://a/?u=${encodeURIComponent(url)}` : '');
 // Cover tile; the image is only loaded once it becomes visible (lazy loading). Without an image - or if it cannot be loaded - the
 // placeholder of styles.css shows: a gradient of the button color with the app logo (see .cover / .np-art).
 const coverImg = (url) => h('img', { src: art(url), loading: 'lazy', decoding: 'async', alt: '', draggable: 'false', onerror: (ev) => ev.target.remove() });
@@ -1687,8 +1687,8 @@ async function playEpisode(id, { autostart = true, at = null } = {}) {
 }
 // Redraw all visible rows (e.g. when the playback state changes)
 const refreshRows = () => state.lists.forEach((l) => l.redrawWhere(() => true));
-// Source of an episode: the downloaded file (podiverse-media://), otherwise the address from the feed (streaming)
-const mediaSrc = (e) => (e.dl_state === 'done' ? `podiverse-media://f/${e.id}` : e.audio_url);
+// Source of an episode: the downloaded file (castspace-media://), otherwise the address from the feed (streaming)
+const mediaSrc = (e) => (e.dl_state === 'done' ? `castspace-media://f/${e.id}` : e.audio_url);
 // Recovery: after a connection loss the media element stays in an error state. Set the source again and resume at the last position.
 // retried = this is already the second attempt of a start (see watchStart). It resumes where the playback was - or where a jump was going
 // to (seekTarget: while a jump hangs, the element still reports the old position).
@@ -1760,8 +1760,8 @@ function updateNowPlaying() {
     const src = e.image_url || e.show_image;
     navigator.mediaSession.metadata = new MediaMetadata({ title: e.title, artist: e.show_title, album: e.show_title, artwork: src ? [{ src: art(src), sizes: '480x480', type: 'image/jpeg' }] : [] });
   }
-  // window title: 'Podcast – Episode – Podiverse' (the name of the program comes last)
-  const full = e ? `${e.show_title ? e.show_title + ' – ' : ''}${e.title} – Podiverse` : 'Podiverse';
+  // window title: 'Podcast – Episode – CastSpace' (the name of the program comes last)
+  const full = e ? `${e.show_title ? e.show_title + ' – ' : ''}${e.title} – CastSpace` : 'CastSpace';
   document.title = full; api.setTitle(full);
 }
 // Listening time for the statistics: measured in real time (so not doubled at higher speed) and reported to the main process in batches
@@ -1833,7 +1833,7 @@ media.addEventListener('ended', async () => {
   if (next) {
     state.queueIds.delete(next); state.ep = null;
     await playEpisode(next);
-    // Notification 'next episode' (only while Podiverse is not in the foreground)
+    // Notification 'next episode' (only while CastSpace is not in the foreground)
     if (SET.notifyNext !== false && !document.hasFocus() && state.ep) notify(t('notify.next'), `${state.ep.title} – ${state.ep.show_title}`);
   } else { setIcon(el.play, 'play', 28); }
 });
@@ -2233,8 +2233,8 @@ api.update.state().then(showUpdate).catch(() => {});
 /* ================= Notifications ================= */
 // System notifications (in the language of the UI) - each kind can be switched off in the settings (tab 'Other'):
 //   new episodes      after an update (collected by the main process, 'notify:new'); a show can be excluded in its info window
-//   download finished only while Podiverse is not in the foreground (otherwise the toast in the window shows it); several are collected
-//   next episode      when the queue starts the next episode, only while Podiverse is not in the foreground
+//   download finished only while CastSpace is not in the foreground (otherwise the toast in the window shows it); several are collected
+//   next episode      when the queue starts the next episode, only while CastSpace is not in the foreground
 // A click brings the window to the front and opens the matching place.
 function notify(title, body, onClick) {
   try {
@@ -2779,16 +2779,15 @@ function updateMenu() {
   labels.help = k('help'); labels.helpItem = t('help.item');
   api.setMenu({ labels, discoverOn: viewOn('discover'), homeOn: viewOn('home'), historyOn: viewOn('history'), stats: SET.stats !== false, review: !!state.review });
 }
-// Window 'About Podiverse' (menu on macOS, version line of the settings): the icon in the chosen color, name, version, description
-async function openAbout() {
+// Window 'About CastSpace' (menu on macOS, version line of the settings): the app icon (icon.svg), name, version, description
+function openAbout() {
   closeOverlay();
-  const k = ICON_GRADIENTS[SET.accent] ? SET.accent : 'teal';
-  const logo = h('img', { class: 'about-icon', alt: '', src: await appIconPng(k, true) });
+  const logo = h('img', { class: 'about-icon', alt: '', src: 'icon.svg' });
   const back = h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target === back) closeOverlay(); } },
     h('div', { class: 'sheet about', role: 'dialog' },
       h('button', { class: 'icon-btn x', title: t('set.close'), onclick: closeOverlay, html: icon('close', 18) }),
-      logo, h('h2', null, 'Podiverse'), h('div', { class: 'about-ver' }, t('about.version', { v: SET.version || '' })),
-      h('div', { class: 'about-desc' }, t('about.desc')), h('div', { class: 'about-copy' }, '© ' + new Date().getFullYear() + ' Podiverse')));
+      logo, h('h2', null, 'CastSpace'), h('div', { class: 'about-ver' }, t('about.version', { v: SET.version || '' })),
+      h('div', { class: 'about-desc' }, t('about.desc')), h('div', { class: 'about-copy' }, '© ' + new Date().getFullYear() + ' CastSpace')));
   overlay.append(back);
 }
 // Commands of the menu, the Dock menu (macOS), the taskbar buttons (Windows) and the keyboard shortcuts: they do the same as the
@@ -2848,41 +2847,10 @@ const INTERVAL_KEYS = ['never', '1h', '6h', '12h', '1d', '1w'];
 const LATEST_KEYS = ['refresh', '24h', '48h', '7d', '14d', '1m', 'all'];
 // Current settings (initial values, overwritten with the stored ones at startup)
 let SET = { dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, systemLangs: [] };
-const ACCENT_KEYS = ['purple', 'blue', 'teal', 'green', 'orange', 'red', 'pink'];
-// Button color: sets data-accent on the <html> element; the matching colors are in styles.css
-function applyAccent() { document.documentElement.dataset.accent = SET.accent || 'teal'; applyAppIcon(); }
-// App icon in the button color (see setAppIcon in main.js): the logo of build/icon.png - white P with sound waves on a rounded square -
-// drawn with a gradient of the color. On macOS in the shape of macOS icons (1024 px: the square 824 px large in the middle, rounder
-// corners, a soft shadow - like the other icons in the Dock), elsewhere filling the whole picture as the original. Teal is the original
-// icon; at the start it is only drawn if another color is chosen (the original icon of the program stays as long as nothing changed).
-const ICON_GRADIENTS = { teal: ['#18c4b2', '#09467a'], purple: ['#c46cf5', '#4a1d9e'], blue: ['#3fa6ff', '#0b3696'], green: ['#3fcf6b', '#0b5a3c'],
-  orange: ['#ffa53d', '#b2340a'], red: ['#ff6b6b', '#94142e'], pink: ['#ff72b6', '#991062'] };
-let iconAccent = 'teal';
-const IS_MAC = api.platform === 'darwin';
-async function applyAppIcon() {
-  const k = ICON_GRADIENTS[SET.accent] ? SET.accent : 'teal';
-  if (k === iconAccent) return;
-  iconAccent = k;
-  try { api.setAppIcon(await appIconPng(k, IS_MAC), k); } catch { /* the icon stays as it is */ }
-}
-// The icon of a color as PNG (data URL): mac = shape of macOS icons (1024 px), otherwise the full square (512 px)
-async function appIconPng(k, mac) {
-  const [a, b] = ICON_GRADIENTS[k] || ICON_GRADIENTS.teal;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-    <stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs>
-    <rect width="512" height="512" rx="${mac ? 115 : 92}" fill="url(#g)"/>
-    <circle cx="190" cy="205" r="78" fill="#fff"/><path d="M112 205h40v175a20 20 0 0 1-40 0z" fill="#fff"/>
-    <g fill="none" stroke="#fff" stroke-width="22" stroke-linecap="round"><path d="M277.7 126A118 118 0 0 1 277.7 284"/>
-    <path d="M311.9 95.3A164 164 0 0 1 311.9 314.7" stroke-opacity=".8"/><path d="M346.1 64.5A210 210 0 0 1 346.1 345.5" stroke-opacity=".58"/></g></svg>`;
-  const img = new Image(); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); await img.decode();
-  const c = document.createElement('canvas'), g = c.getContext('2d');
-  if (mac) {
-    c.width = c.height = 1024;
-    g.shadowColor = 'rgba(0,0,0,.3)'; g.shadowBlur = 24; g.shadowOffsetY = 10;
-    g.drawImage(img, 100, 100, 824, 824);
-  } else { c.width = c.height = 512; g.drawImage(img, 0, 0, 512, 512); }
-  return c.toDataURL('image/png');
-}
+// Color schemes; 'petrol' (the colors of the app icon) is the default
+const ACCENT_KEYS = ['petrol', 'red', 'orange', 'green', 'blue', 'purple', 'pink', 'gray'];
+// Color scheme: sets data-accent on the <html> element; the matching colors are in styles.css
+function applyAccent() { document.documentElement.dataset.accent = ACCENT_KEYS.includes(SET.accent) ? SET.accent : 'petrol'; }
 // Applies the language: choose dictionary (system language or fixed choice), relabel fixed texts, skip buttons, sidebar etc.
 function applyLang() {
   setLang(SET.lang === 'auto' ? systemLang(SET.systemLangs) : SET.lang);
@@ -3001,7 +2969,7 @@ async function openSettings() {
       updateSection()),
     // Tab 'Sync': synchronisation across devices (folder) and with podcast apps (gpodder)
     panel('sync', await syncSection(), await wordpressSection(), await gpodderSection()),
-    h('div', { class: 'set-ver' }, h('button', { class: 'link-btn', title: t('menu.about'), onclick: openAbout }, 'Podiverse ' + (SET.version || ''))));
+    h('div', { class: 'set-ver' }, h('button', { class: 'link-btn', title: t('menu.about'), onclick: openAbout }, 'CastSpace ' + (SET.version || ''))));
   overlay.append(h('div', { class: 'sheet-back', onmousedown: (ev) => { if (ev.target.classList.contains('sheet-back')) closeOverlay(); } }, sheet));
 }
 // Audio output device (setting in the tab 'Other', kept per device in the browser storage as { id, label }): the media element plays on it
@@ -3109,7 +3077,7 @@ function updateSection() {
 // folder'. On: the folder (change / switch off), the state of the last synchronisation and the other devices, 'Synchronise now'.
 // Always: the option to synchronise the settings too. The state is updated while the window is open (event 'sync:status').
 let syncStatus = { on: false }, syncPaint = null;
-// Readable name of the sync folder: the found sync service it lies in and the folders below it ('iCloud Drive › Podiverse Sync'),
+// Readable name of the sync folder: the found sync service it lies in and the folders below it ('iCloud Drive › CastSpace Sync'),
 // otherwise the full path
 function syncDirName(p, cands) {
   const norm = (x) => x.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();

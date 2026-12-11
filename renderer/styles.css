@@ -1,4 +1,4 @@
-/* Podiverse - styling of the UI. */
+/* CastSpace - styling of the UI. */
 /* Colors are defined as CSS variables so that light and dark mode (and the selectable button color) only swap the variables: */
 /*   --bg/--bg2/--side  backgrounds (content, cards/menus, sidebar)   --fg/--fg2  text and secondary text */
 /*   --line  thin lines   --hover  hover surface   --card  surfaces of buttons/cards   --player  background of the player bar */
@@ -10,19 +10,19 @@
 /* (system/light/dark); 'color-scheme' makes input fields and scroll bars match. */
 :root {
   --bg: #ffffff; --bg2: #f5f5f7; --side: #ececf0; --fg: #1d1d1f; --fg2: #6e6e73; --line: rgba(0,0,0,.09);
-  --accent: #a23fe0; --accent2: #7b3bf0; --fill: #a23fe0; --track: rgba(0,0,0,.16); --hover: rgba(0,0,0,.05); --card: #f2f2f5; --shadow: 0 8px 30px rgba(0,0,0,.18);
+  --accent: #006666; --fill: #006666; --c1: #003333; --c2: #006666; --track: rgba(0,0,0,.16); --hover: rgba(0,0,0,.05); --card: #f2f2f5; --shadow: 0 8px 30px rgba(0,0,0,.18);
   --player: rgba(250,250,252,.92);
   /* Background of the top bar of the main area while scrolled: translucent, the content below stays visible blurred */
   --bar: rgba(255,255,255,.72);
   --radius: 8px; --radius-in: 6px;
-  /* App logo (P with sound waves, same shape as build/icon.png) as a mask for the cover placeholder */
-  --logo: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%2792%2044%20330%20370%27%3E%3Ccircle%20cx%3D%27190%27%20cy%3D%27205%27%20r%3D%2778%27%2F%3E%3Cpath%20d%3D%27M112%20205h40v175a20%2020%200%200%201-40%200z%27%2F%3E%3Cpath%20d%3D%27M277.7%20126.0A118%20118%200%200%201%20277.7%20284.0%27%20fill%3D%27none%27%20stroke%3D%27%23000%27%20stroke-width%3D%2722%27%20stroke-linecap%3D%27round%27%20stroke-opacity%3D%271%27%2F%3E%3Cpath%20d%3D%27M311.9%2095.3A164%20164%200%200%201%20311.9%20314.7%27%20fill%3D%27none%27%20stroke%3D%27%23000%27%20stroke-width%3D%2722%27%20stroke-linecap%3D%27round%27%20stroke-opacity%3D%270.8%27%2F%3E%3Cpath%20d%3D%27M346.1%2064.5A210%20210%200%200%201%20346.1%20345.5%27%20fill%3D%27none%27%20stroke%3D%27%23000%27%20stroke-width%3D%2722%27%20stroke-linecap%3D%27round%27%20stroke-opacity%3D%270.58%27%2F%3E%3C%2Fsvg%3E");
+  /* App logo (the C with the sound waves of the app icon, renderer/icon.svg) as a mask for the cover placeholder */
+  --logo: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='49900%20175000%20500100%20250100'%3E%3Cpath%20d='M474941.3%20175058.7l75000%200%200%2050000%20-75000%200c-41421.3,0%20-75000,33578.6%20-75000,75000%200,41421.4%2033578.7,75000%2075000,75000l75000%200%200%2050000%20-75000%200c-69035.5,0%20-125000,-55964.4%20-125000,-125000%200,-69035.6%2055964.5,-125000%20125000,-125000z'/%3E%3Cpath%20d='M273340.6%20200058.7c-14974.3,30123.9%20-23399.3,64076.7%20-23399.3,100000%200,35923.3%208425,69876.1%2023399.3,100000l57984.3%200c-19778.2,-28345.2%20-31383.6,-62814.7%20-31383.6,-100000%200,-37185.3%2011605.4,-71654.8%2031383.6,-100000l-57984.3%200z'/%3E%3Cpath%20d='M158649.1%20225058.7c-5692,24075.4%20-8707.8,49184.7%20-8707.8,75000%200,25815.3%203015.8,50924.6%208707.8,75000l51645.7%200c-6744.1,-23841.5%20-10353.5,-48999.1%20-10353.5,-75000%200,-26000.9%203609.4,-51158.5%2010353.5,-75000l-51645.7%200z'/%3E%3Cpath%20d='M52857%20250058.7c-1924.7,16399%20-2915.7,33083.6%20-2915.7,50000%200,16916.4%20991,33601%202915.7,50000l50398.6%200c-2184.3,-16356%20-3314.3,-33045.6%20-3314.3,-50000%200,-16954.4%201130,-33644%203314.3,-50000l-50398.6%200z'/%3E%3C/svg%3E");
   color-scheme: light dark;
 }
 /* Dark mode: overrides the variables */
 @media (prefers-color-scheme: dark) {
   :root { --bg: #1c1c1e; --bg2: #232326; --side: #262629; --fg: #f5f5f7; --fg2: #98989f; --line: rgba(255,255,255,.1);
-    --accent: #c98aff; --accent2: #9b6bff; --fill: #9444d8; --track: rgba(255,255,255,.22); --hover: rgba(255,255,255,.07); --card: #2c2c2f; --shadow: 0 8px 30px rgba(0,0,0,.5); --player: rgba(40,40,44,.92);
+    --accent: #4fb3b3; --fill: #006666; --track: rgba(255,255,255,.22); --hover: rgba(255,255,255,.07); --card: #2c2c2f; --shadow: 0 8px 30px rgba(0,0,0,.5); --player: rgba(40,40,44,.92);
     --bar: rgba(30,30,32,.72); }
 }
 /* Basics: uniform box model, no margin/scrolling at document level (only the main area scrolls), system font */
@@ -103,11 +103,12 @@ h2.sec { font-size: 19px; margin: 26px 0 12px; display: flex; align-items: cente
 .vhost > * { position: absolute; }
 .tile { cursor: pointer; }
 .tile .cover, .cover { width: 100%; aspect-ratio: 1; border-radius: var(--radius); object-fit: cover; box-shadow: 0 1px 4px rgba(0,0,0,.2); display: block; position: relative; overflow: hidden; }
-/* Placeholder while there is no cover (none in the feed, still loading or not loadable): a gradient of the chosen button color (--fill) */
-/* with the app logo in a paler shade of the same color. The logo (::before) lies under the image; the image is positioned so that it covers it. */
+/* Placeholder while there is no cover (none in the feed, still loading or not loadable): the gradient of the color scheme (--c1 -> --c2) */
+/* with the logo of the app icon in white - with the default scheme it looks like the app icon. The logo (::before) lies under the image; */
+/* the image is positioned so that it covers it. */
 /* The top left corner is clearly lighter so that the warning sign of a failed update (in the full button color, see .tile .warn) stands out there. */
-.cover, .np-art { background: linear-gradient(135deg, color-mix(in srgb, var(--fill) 28%, #fff) 0%, color-mix(in srgb, var(--fill) 62%, #fff) 40%, var(--fill) 100%); }
-.cover::before, .np-art::before { content: ""; position: absolute; inset: 22%; background: color-mix(in srgb, var(--fill) 18%, #fff); opacity: .8;
+.cover, .np-art { background: linear-gradient(135deg, var(--c1), var(--c2)); }
+.cover::before, .np-art::before { content: ""; position: absolute; inset: 18%; background: #fff; opacity: .92;
   -webkit-mask: var(--logo) center / contain no-repeat; mask: var(--logo) center / contain no-repeat; }
 .cover img, .np-art img { position: relative; width: 100%; height: 100%; object-fit: cover; display: block; }
 .tile:hover .cover { filter: brightness(.94); }
@@ -316,26 +317,30 @@ input[type=range]:hover::-webkit-slider-thumb { opacity: 1; }
 .set-check.off { opacity: .45; cursor: default; }
 .set-ver { margin-top: 14px; font-size: 12px; color: var(--fg2); text-align: right; }
 
-/* Selectable button colors. The values are chosen per light/dark mode so that white text on --fill and text in --accent stay readable. */
-[data-accent="purple"] { --accent: #a23fe0; --fill: #a23fe0; }
-[data-accent="blue"] { --accent: #0a63d6; --fill: #0a63d6; }
-[data-accent="teal"] { --accent: #0b7a75; --fill: #0b7a75; }
-[data-accent="green"] { --accent: #1f7a2e; --fill: #1f7a2e; }
-[data-accent="orange"] { --accent: #b84a00; --fill: #b84a00; }
-[data-accent="red"] { --accent: #c4262e; --fill: #c4262e; }
-[data-accent="pink"] { --accent: #c2185b; --fill: #c2185b; }
+/* Color schemes: each is based on two colors (--c1 -> --c2, the gradient of the app icon, of the cover placeholders and the playlist covers); */
+/* 'petrol' has the colors of the app icon and is the default. --accent (text/icons) and --fill (surfaces with white text) are derived */
+/* per light/dark mode so that they stay readable (e.g. a lighter tint for text on the dark background, a darker orange behind white text). */
+[data-accent="petrol"] { --c1: #003333; --c2: #006666; --accent: #006666; --fill: #006666; }
+[data-accent="red"] { --c1: #990000; --c2: #cc0000; --accent: #cc0000; --fill: #cc0000; }
+[data-accent="orange"] { --c1: #ff6600; --c2: #ff9900; --accent: #b84a00; --fill: #d95700; }
+[data-accent="green"] { --c1: #006633; --c2: #009966; --accent: #006633; --fill: #006633; }
+[data-accent="blue"] { --c1: #003366; --c2: #006699; --accent: #006699; --fill: #006699; }
+[data-accent="purple"] { --c1: #330066; --c2: #660099; --accent: #660099; --fill: #660099; }
+[data-accent="pink"] { --c1: #660033; --c2: #990066; --accent: #990066; --fill: #990066; }
+[data-accent="gray"] { --c1: #333333; --c2: #666666; --accent: #666666; --fill: #666666; }
 @media (prefers-color-scheme: dark) {
-  [data-accent="purple"] { --accent: #c98aff; --fill: #9444d8; }
-  [data-accent="blue"] { --accent: #6cb0ff; --fill: #1c68d6; }
-  [data-accent="teal"] { --accent: #4fd1c5; --fill: #0b7a75; }
-  [data-accent="green"] { --accent: #5fd16f; --fill: #1f7a2e; }
-  [data-accent="orange"] { --accent: #ffa15c; --fill: #b84a00; }
-  [data-accent="red"] { --accent: #ff7b80; --fill: #d02f37; }
-  [data-accent="pink"] { --accent: #ff7fb0; --fill: #d11f68; }
+  [data-accent="petrol"] { --accent: #4fb3b3; --fill: #006666; }
+  [data-accent="red"] { --accent: #ff6b6b; --fill: #cc0000; }
+  [data-accent="orange"] { --accent: #ff9900; --fill: #d95700; }
+  [data-accent="green"] { --accent: #33cc99; --fill: #006633; }
+  [data-accent="blue"] { --accent: #66b8e6; --fill: #006699; }
+  [data-accent="purple"] { --accent: #c28ae6; --fill: #660099; }
+  [data-accent="pink"] { --accent: #e673b8; --fill: #990066; }
+  [data-accent="gray"] { --accent: #b3b3b3; --fill: #666666; }
 }
 /* Color choice in the settings window: round swatches, the chosen one has a ring */
 .swatches { display: flex; gap: 8px; }
-.sw { width: 26px; height: 26px; border-radius: 50%; background: var(--fill); border: 2px solid var(--bg); box-shadow: 0 0 0 1px var(--line); }
+.sw { width: 26px; height: 26px; border-radius: 50%; background: linear-gradient(135deg, var(--c1), var(--c2)); border: 2px solid var(--bg); box-shadow: 0 0 0 1px var(--line); }
 .sw:hover { filter: brightness(1.1); }
 .sw.on { box-shadow: 0 0 0 2px var(--fg); }
 
@@ -498,7 +503,7 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 #ptr.ready { color: var(--accent); }
 #ptr.spin svg { animation: ptr-spin .8s linear infinite; }
 @keyframes ptr-spin { to { transform: rotate(360deg); } }
-/* Window 'About Podiverse' */
+/* Window 'About CastSpace' */
 .sheet.about { width: min(340px, 92vw); text-align: center; padding: 26px 24px 22px; }
 .about-icon { width: 128px; height: 128px; display: block; margin: 0 auto 6px; }
 .sheet.about h2 { margin: 0 0 4px; font-size: 20px; }
@@ -528,7 +533,9 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 .tr-wrap .tr-list { flex: 1 1 auto; min-height: 0; }
 /* ---- Playlists ---- */
 .pl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 22px 18px; }
-.pl-cover { display: grid; place-items: center; background: linear-gradient(135deg, var(--fill), var(--accent2)); color: rgba(255,255,255,.8); }
+/* (.cover.pl-cover: stronger than '.tile .cover', which would make it a block and move the icon to the corner) */
+.cover.pl-cover { display: grid; place-items: center; background: linear-gradient(135deg, var(--c1), var(--c2)); color: rgba(255,255,255,.85); }
+.pl-ph { width: 40%; display: block; } .pl-ph svg { width: 100%; height: auto; display: block; }
 .pl-cover.four { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 1px; background: var(--line); }
 .pl-cover > img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .pl-cover::before { display: none; }
@@ -559,7 +566,7 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 .ep.drop-after { box-shadow: inset 0 -3px 0 var(--fill); }
 
 /* Playlist picture with several podcasts: their covers as small rounded tiles, like the apps in a folder on Android */
-.pl-cover.pl-grid { display: block; background: color-mix(in srgb, var(--fill) 16%, var(--bg)); }
+.cover.pl-cover.pl-grid { display: block; background: color-mix(in srgb, var(--c2) 16%, var(--bg)); }
 /* (inset in % of the picture itself - a padding in % would refer to the width of the surrounding element, e.g. the page) */
 .pl-in { position: absolute; inset: 8%; display: grid; gap: 5%; }
 .pl-in.g2 { grid-template-columns: repeat(2, 1fr); grid-template-rows: repeat(2, 1fr); }
@@ -575,10 +582,10 @@ select.inp { height: 32px; padding: 0 8px; max-width: none; }
 .set-check.time-row .inp.time { width: auto; padding: 4px 8px; }
 .set-check.time-row .inp.time:disabled { opacity: .5; }
 
-/* Review of the year (view 'review', 15 December to 15 January): a header in the accent color with the listening time, tiles with the
+/* Review of the year (view 'review', 15 December to 15 January): a header in the gradient of the color scheme with the listening time, tiles with the
    numbers, cards with the podcast of the year, the top 5, the year by months and weekdays (bars), record day, categories and episodes */
 .review .rv-hero { border-radius: 18px; padding: 32px; color: #fff; margin-bottom: 20px;
-  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 45%, #000)); }
+  background: linear-gradient(135deg, var(--c1), var(--c2)); }
 .rv-kicker { text-transform: uppercase; letter-spacing: .08em; font-size: 12px; font-weight: 600; opacity: .85; }
 .review .rv-hero h1 { font-size: 32px; margin: 6px 0 16px; line-height: 1.15; }
 .rv-big { font-size: 54px; font-weight: 700; line-height: 1; letter-spacing: -.02em; }

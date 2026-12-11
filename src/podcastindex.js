@@ -1,6 +1,6 @@
 'use strict';
 // Podcast Index (podcastindex.org): open, independent podcast directory - the second source of 'Discover' and of the recommendations next to
-// the Apple directory (setting dirSource in main.js). Every request is signed with the API key of Podiverse: the headers X-Auth-Key,
+// the Apple directory (setting dirSource in main.js). Every request is signed with the API key of CastSpace: the headers X-Auth-Key,
 // X-Auth-Date (Unix time) and Authorization = SHA-1 of key + secret + time. The key comes from src/pikey.json, which the build writes from
 // the repository secrets PODCASTINDEX_API_KEY / PODCASTINDEX_API_SECRET (the file is not in the repository), or from the environment variables of
 // the same names (development). Without a key the source is not available.

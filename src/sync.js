@@ -104,7 +104,7 @@ function create(ctx) {
     const hash = crypto.createHash('sha1').update(body).digest('hex');
     lastExportDirty = dirty; lastExportAt = Date.now(); settingsChanged = false;
     if (hash === lastHash && store.exists()) return;
-    const doc = { format: FORMAT, app: 'Podiverse', version: cfg.version, device: { id: cfg.deviceId, name: cfg.deviceName, platform: process.platform }, written: Date.now(), ...data };
+    const doc = { format: FORMAT, app: 'CastSpace', version: cfg.version, device: { id: cfg.deviceId, name: cfg.deviceName, platform: process.platform }, written: Date.now(), ...data };
     await store.write(zlib.gzipSync(JSON.stringify(doc)));
     lastHash = hash;
     setStatus({ at: Date.now(), error: null });

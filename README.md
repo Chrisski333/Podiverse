@@ -1,4 +1,4 @@
-# Podiverse
+# CastSpace
 
 Subscribe to, download and listen to podcasts - audio **and** video. The look and feel follow Apple Podcasts.
 Runs on Windows, macOS and Linux (Electron). The UI is available in 11 languages.
@@ -9,7 +9,7 @@ Requirements: [Git](https://git-scm.com/) and [Node.js](https://nodejs.org/) (LT
 
 ```
 git clone <repository URL>
-cd Podiverse
+cd CastSpace
 npm install
 ```
 
@@ -29,12 +29,12 @@ Build installable packages (on the respective system, or via CI):
 npm run dist:win     # NSIS installer + portable .exe
 npm run dist:mac     # .dmg + .zip (universal: Apple silicon + Intel)
 npm run dist:linux   # AppImage + .deb + .rpm + Arch package (.pkg.tar.xz); needs rpmbuild (rpm) and bsdtar (libarchive-tools)
-npm run icon         # regenerate build/icon.png
+npm run icon         # regenerate build/icon.png and build/icon-mac.png from renderer/icon.svg
 ```
 
 All three platforms can also be built on GitHub: the workflow `.github/workflows/build.yml` (Actions tab -> "Build" -> "Run workflow",
-or push a tag such as `v1.5.1`, or push to a `main-*` branch with `[build]` in the commit message) builds macOS (one universal app for Apple silicon and Intel),
-Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v2.2.0`; building a version again
+or push a tag such as `v1.5.1`, or push to `main` or a `main-*` branch with `[build]` in the commit message) builds macOS (one universal app for Apple silicon and Intel),
+Windows and Linux and publishes the packages as a GitHub release named after the version (e.g. `v2.3.0`; building a version again
 replaces its files). Releases do not use the storage for Actions artifacts. The newest release is kept; older ones are deleted 7 days
 after a newer one appeared, at most 10 are kept (also daily, once the workflow is on the default branch).
 
@@ -65,7 +65,7 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   The same repair applies to subscribing, updating, previews and the OPML import (whose list of failed podcasts names the reason).
   Named HTML entities such as `&uuml;` are decoded, and the character encoding is detected (BOM, UTF-16, Content-Type header,
   XML declaration; Latin-1 / Windows-1252 feeds are no longer read as UTF-8) (see "Repair of malformed feeds" in `src/feedworker.js`)
-- **Unreachable feeds**: every update is recorded. If the last update failed, a warning sign (button color) appears at the top left of the
+- **Unreachable feeds**: every update is recorded. If the last update failed, a warning sign (color of the scheme) appears at the top left of the
   tile; its tooltip names the last successful update. The info window shows the last successful update and the failed attempts since then.
   A podcast counts as permanently unreachable after at least 3 failures in a row over 3 days with "gone" errors (HTTP 404/410, unknown domain,
   no podcast feed) or over 30 days with any errors; it is then skipped at startup, tried at most once a day, and its info window offers
@@ -73,7 +73,7 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   followed and their new address is stored
 - **Notifications** (system notifications, each kind can be switched off in the settings, tab "Notifications"): new episodes after an update
   (collected into one notification; a podcast can be excluded in its info window; only episodes of the last 7 days), finished downloads
-  and the start of the next episode from "Up next" (both only while Podiverse is in the background). A click opens the matching place
+  and the start of the next episode from "Up next" (both only while CastSpace is in the background). A click opens the matching place
 - **Unsubscribe**: also from the info window (bottom left); the app asks first (with "Don't ask again"; can be switched in the settings)
 - **Now Playing** (top of the sidebar): the episode that is playing - cover, date and length, title, podcast, play/pause, add to a
   playlist, people, description, chapters and transcript (it follows the playback inside its own box) - and below it **Up Next**:
@@ -101,7 +101,7 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   podcasts, the longest run of days in a row, new subscriptions, the podcast of the year and the top 5, the year by months and weekdays,
   the record day, the categories, the episode heard longest and the first episode of the year. "Hide review" hides it for that year; the
   settings (tab "Interface") show it again. Computed in the main process from `listen_log` (`stats:review`)
-- **Covers**: without a cover image a placeholder appears - a gradient of the chosen button color with the app logo in a paler shade of that color
+- **Covers**: without a cover image a placeholder appears - the gradient of the color scheme with the logo of the app icon in white
 - **Recommendations**: personal sections, each a scrolling row of episode cards (every episode appears only once; empty sections are hidden;
   logic in `src/home.js`): continue listening, up next, next episode of podcasts heard in order, new from your favorites (most listened in the
   last 30 days), not heard in a while, "because you like <category>" (other podcasts of your most listened categories), "new in <language>"
@@ -111,10 +111,10 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   categories you listen to most and "popular podcasts", from the charts of the Apple directory of your country, without subscribed podcasts
   and the ones you excluded (right click: subscribe / do not suggest again). The view and the outside recommendations can be switched off
   (settings, tab "Interface", next to the view "Discover").
-- **App icon** in the chosen button color: on macOS the Dock icon and the icon of the app itself (custom icon as with "Get Info", so the
-  Dock at the start, the Finder and Launchpad show it too; in the shape of macOS icons), on Windows the window icon and the icon of the
-  shortcuts (start menu, desktop, pinned to the taskbar - the taskbar shows the icon of the start menu shortcut), on Linux the window
-  icon. "About Podiverse" (macOS menu, version line in the settings) shows it as well.
+- **Color schemes** (settings, tab "Interface"): petrol (the colors of the app icon, default), red, orange, green, blue, violet, pink
+  and gray - each based on two colors (e.g. #003333 / #006666 for petrol) that form the gradient of the cover placeholders (with the logo of
+  the app icon), the playlist covers and the header of the review of the year; buttons, links and marks take a readable shade of them.
+  The app icon (`renderer/icon.svg`, PNGs in `build/` generated by `npm run icon`) is the same in every scheme.
 - **Pull to refresh**: at the top of a view, pull further down (touchpad, mouse wheel or touch screen) - updates all podcasts, on a show
   page that show, in "Discover" the list.
 - **Chapters**: from the feed (Podlove `<psc:chapters>`), the chapter file of `<podcast:chapters>` (Podcasting 2.0) or the chapter marks
@@ -128,7 +128,7 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   podcasts and the episodes in which they appear. People, transcripts and chapters are read also if a feed binds the Podcasting 2.0 /
   Podlove namespace to another prefix. (Apple Podcasts shows its own, automatically created transcripts and the people entered in Apple
   Podcasts Connect - neither is part of the feed, so other apps cannot show them.)
-- **Start view**: settings, tab "Interface" - the view shown when Podiverse starts (default "Shows"; without subscriptions "Discover").
+- **Start view**: settings, tab "Interface" - the view shown when CastSpace starts (default "Shows"; without subscriptions "Discover").
   Start times are written to `startup-times.json` in the data folder (for finding slow starts).
 - **Update notice**: looks for a newer release on GitHub (after the start and once a day, can be switched off; "Check now" in the
   settings, tab "Other") and shows a link to the release page at the bottom of the sidebar. Nothing is downloaded or installed. Needs
@@ -163,7 +163,7 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   clients and ~/Library/CloudStorage on macOS are looked at); any other folder works too (e.g. Syncthing). Synchronised: subscriptions,
   playback position, played, saved, "Up next", playlists and the per-podcast settings (download automatically, notifications); with the option
   "Sync settings" also the program settings (language, appearance, skip distances, updates, notifications, ...) - not the ones that
-  belong to a device (download folder, parallel downloads, sync folder). Downloads stay on each device. Every device writes only its own file (`Podiverse Sync/<device id>.json.gz`) and reads the others; per value the newest change
+  belong to a device (download folder, parallel downloads, sync folder). Downloads stay on each device. Every device writes only its own file (`CastSpace Sync/<device id>.json.gz`) and reads the others; per value the newest change
   wins (time stamps set by database triggers). Podcasts subscribed elsewhere are loaded, episodes not known yet are fetched by updating
   their podcast. The own file is written 10 s after a change (while playing at most every 2 minutes) and when quitting; the other files
   are read when the folder reports a change and every minute. iCloud files that are only in the cloud are requested (macOS).
@@ -195,7 +195,7 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
   Feeds that fail during the analysis get a second attempt; the ones that still fail are listed by name in a collapsible list.
   A "check again" link next to that list tries them once more (a single attempt per click) (e.g. after the connection or the server is back) and updates the lists and numbers.
   While the import is running in the background, a hint with the progress is shown in the sidebar
-- **macOS menu bar**: own menu in the language of the UI (Podiverse, File, Edit, View, Playback, Window, Help) with shortcuts:
+- **macOS menu bar**: own menu in the language of the UI (CastSpace, File, Edit, View, Playback, Window, Help) with shortcuts:
   Cmd+, settings, Cmd+N add feed, Cmd+R refresh all, Cmd+1...9 views (the views that are switched on), Cmd+F search, Cmd+Left/Right skip, Cmd+? help.
   On Windows and Linux (no menu bar) the same shortcuts work with Ctrl (plus F5 = refresh all, F1 = help)
 - **Operating system integration**: macOS - closing the window only hides it (playback goes on, the Dock icon brings it back), Dock menu
@@ -235,7 +235,7 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
 - Feeds are parsed in a **worker thread** (main process) or in the update process, with 6 parallel requests and `If-None-Match`/`If-Modified-Since`; writes happen in one transaction.
   A feed whose text has not changed since the last update (fingerprint `feed_hash`) is neither parsed nor written again - most servers
   do not answer conditional requests, so without this every update rewrote every feed. The update at startup begins 2 seconds after start.
-- Covers are resized once to 480 px and cached on disk (`podiverse-art://`), with lazy loading. The main process only downloads them;
+- Covers are resized once to 480 px and cached on disk (`castspace-art://`), with lazy loading. The main process only downloads them;
   decoding and resizing happen in a Web Worker of the UI (`renderer/artworker.js`), so many new covers never block the program.
   Covers that cannot be loaded are not requested again for an hour.
 - Queries that can take longer in large libraries run in a worker thread with its own read-only database connection
@@ -245,7 +245,7 @@ Building from a short path (e.g. a copy in `C:\pp`) avoids this.
 
 ## Data
 
-Stored in the program's user data folder: `podiverse.db`, `settings.json`, `Downloads/`, `ArtCache/`.
+Stored in the program's user data folder: `castspace.db`, `settings.json`, `Downloads/`, `ArtCache/`.
 Inside `Downloads/` (or the chosen download folder) the episodes are stored as `<podcast name>/<episode id>.<extension>`.
 "Downloads -> Open folder" shows the downloads.
 
@@ -277,5 +277,5 @@ wordpress/castspace-sync/  WordPress plugin "CastSpace Sync for WordPress" (PHP,
 
 All code comments are written in English and are kept up to date and extended with every change.
 All corners use the same radius (`--radius` in styles.css); only round elements and entries inside menus deviate.
-For testing, the environment variable `PODIVERSE_DATA=<folder>` keeps all data in a separate folder, and
-`PODIVERSE_SHOT=<file.png>` saves a screenshot after startup and quits, and `PODIVERSE_MAC_MENU=1` builds the macOS menu on other systems.
+For testing, the environment variable `CASTSPACE_DATA=<folder>` keeps all data in a separate folder, and
+`CASTSPACE_SHOT=<file.png>` saves a screenshot after startup and quits, and `CASTSPACE_MAC_MENU=1` builds the macOS menu on other systems.

@@ -1,6 +1,6 @@
 /*
  * CastSpace Sync - page "Synchronisation".
- * Sync password: the browser derives the keys from the password the same way as the app (src/wpsync.js in Podiverse):
+ * Sync password: the browser derives the keys from the password the same way as the app (src/wpsync.js in CastSpace):
  *   master = PBKDF2-SHA256(password, 'castspace-sync:v1:' + user name in lower case, iterations, 32 bytes)
  *   auth   = HMAC-SHA256(master, 'auth')  -> sent to WordPress, which stores only a hash of it
  *   enc    = HMAC-SHA256(master, 'enc')   -> encrypts the data; never computed here and never sent

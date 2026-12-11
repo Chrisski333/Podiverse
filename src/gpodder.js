@@ -2,7 +2,7 @@
 // Synchronisation with podcast apps on other devices through the gpodder protocol - e.g. AntennaPod (Android). Runs in the update process
 // (updater.js). Two kinds of servers:
 //   'nextcloud'  Nextcloud with the app 'GPodder Sync' (…/index.php/apps/gpoddersync): user name + app password of the Nextcloud
-//   'gpodder'    gpodder.net or a compatible server (API 2, e.g. oPodSync): user name + password; Podiverse registers itself as a device
+//   'gpodder'    gpodder.net or a compatible server (API 2, e.g. oPodSync): user name + password; CastSpace registers itself as a device
 // Synchronised:
 //   subscriptions    in both directions. The first synchronisation joins both lists (nothing is removed); afterwards subscribing /
 //                    unsubscribing on one side is taken over by the other.

@@ -5,7 +5,7 @@ node_modules/
 dist/
 release/
 
-# Local test data (PODIVERSE_DATA) and logs
+# Local test data (CASTSPACE_DATA) and logs
 *.log
 npm-debug.log*
 

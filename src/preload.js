@@ -1,17 +1,17 @@
 'use strict';
 // Preload script: the only bridge between the UI (renderer/) and the main process (main.js).
 // The UI runs without Node privileges in a sandbox; it can only call the functions exposed here
-// (window.podiverse.*). Each function sends a request to the handler of the same name in main.js and returns a promise.
+// (window.castspace.*). Each function sends a request to the handler of the same name in main.js and returns a promise.
 const { contextBridge, ipcRenderer } = require('electron');
 
 // Creates a function that calls the IPC channel 'ch' with arbitrary arguments
 const inv = (ch) => (...a) => ipcRenderer.invoke(ch, ...a);
 
-// Interface 'window.podiverse': platform (operating system), shows (shows/subscriptions), search (search/charts), eps (episodes),
+// Interface 'window.castspace': platform (operating system), shows (shows/subscriptions), search (search/charts), eps (episodes),
 // queue, dl (downloads), opml (import in steps / export), stats (listening statistics and review of the year), history (the view
 // 'History': remove an episode, clear), setTitle (window title),
 // settings, openExternal (link in the browser) and on (subscribe to events from the main process)
-contextBridge.exposeInMainWorld('podiverse', {
+contextBridge.exposeInMainWorld('castspace', {
   platform: process.platform,
   shows: {
     list: inv('shows:list'), get: inv('shows:get'), preview: inv('shows:preview'), subscribe: inv('shows:subscribe'),
@@ -37,7 +37,6 @@ contextBridge.exposeInMainWorld('podiverse', {
   feed: { saveDebug: inv('feed:saveDebug') },
   setPlaying: inv('app:playing'),
   home: { sections: inv('home:sections'), external: inv('home:external') },
-  setAppIcon: inv('app:icon'),
   artDone: inv('art:done'),
   showWindow: inv('app:show'),
   startupTimes: inv('app:startup'),

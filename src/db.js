@@ -1,5 +1,5 @@
 'use strict';
-// Database layer of Podiverse. Uses the SQLite module built into Node/Electron (node:sqlite) - it is synchronous, needs no native extra library
+// Database layer of CastSpace. Uses the SQLite module built into Node/Electron (node:sqlite) - it is synchronous, needs no native extra library
 // and therefore behaves the same on Windows, macOS and Linux. Contains the schema, transactions and the queries for episode lists.
 const { DatabaseSync } = require('node:sqlite');
 

@@ -1,16 +1,16 @@
 === CastSpace Sync for WordPress ===
-Tags: podcast, sync, synchronisation, podiverse, encryption
+Tags: podcast, sync, synchronisation, castspace, encryption
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
 Stable tag: 1.0.0
 License: GPLv2 or later
 
-Your own WordPress website as the sync server of the podcast app Podiverse - end-to-end encrypted, one synchronisation per user.
+Your own WordPress website as the sync server of the podcast app CastSpace - end-to-end encrypted, one synchronisation per user.
 
 == Description ==
 
-CastSpace Sync keeps Podiverse the same on all devices of a user: subscriptions, playback positions, played and saved episodes,
+CastSpace Sync keeps CastSpace the same on all devices of a user: subscriptions, playback positions, played and saved episodes,
 "Up next", playlists and (optionally) the settings.
 
 * Each WordPress user has their own synchronisation; all their devices are synchronised alike.
@@ -26,9 +26,9 @@ CastSpace Sync keeps Podiverse the same on all devices of a user: subscriptions,
 
 == Installation ==
 
-1. Plugins → Add New → Upload Plugin, choose castspace-sync.zip (from the Podiverse release), activate.
+1. Plugins → Add New → Upload Plugin, choose castspace-sync.zip (from the CastSpace release), activate.
 2. Settings → Synchronisation: set the sync password (HTTPS is required for the page to derive the keys).
-3. In Podiverse: Settings → Sync → WordPress: enter the address shown on the page, the user name and the sync password, then enter the
+3. In CastSpace: Settings → Sync → WordPress: enter the address shown on the page, the user name and the sync password, then enter the
    registration code the app shows on the page in WordPress.
 
 == Changelog ==

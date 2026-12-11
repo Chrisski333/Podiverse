@@ -1,6 +1,6 @@
-// Podiverse - main process (Electron "main" process).
+// CastSpace - main process (Electron "main" process).
 // Responsibilities of this file:
-//   * create the window and provide the custom protocols (podiverse-media://, podiverse-art://)
+//   * create the window and provide the custom protocols (castspace-media://, castspace-art://)
 //   * open the database (SQLite, see db.js) and answer all requests from the UI (IPC)
 //   * load, parse (in worker threads) and store podcast feeds; subscriptions, downloads, statistics, OPML
 //   * manage the settings (settings.json)
@@ -15,7 +15,6 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const os = require('os');
-const { execFile } = require('child_process');
 const { Readable, Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 const { Worker } = require('worker_threads');
@@ -28,21 +27,21 @@ const PodcastIndex = require('./podcastindex');
 const { connectionKind } = require('./netkind');
 
 // Register the custom URL schemes (must happen before the 'ready' event):
-//   podiverse-media://  serves downloaded episodes (with Range support so that seeking works)
-//   podiverse-art://    serves resized, cached cover images
+//   castspace-media://  serves downloaded episodes (with Range support so that seeking works)
+//   castspace-art://    serves resized, cached cover images
 // bypassCSP: the UI's Content-Security-Policy must not block these schemes
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'podiverse-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true } },
-  { scheme: 'podiverse-art', privileges: { standard: true, secure: true, supportFetchAPI: true, bypassCSP: true } },
+  { scheme: 'castspace-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true } },
+  { scheme: 'castspace-art', privileges: { standard: true, secure: true, supportFetchAPI: true, bypassCSP: true } },
 ]);
 
-// Data folder override for development/testing: PODIVERSE_DATA=<folder> keeps the database, settings, downloads and cache
+// Data folder override for development/testing: CASTSPACE_DATA=<folder> keeps the database, settings, downloads and cache
 // out of the real user profile. Must happen before requestSingleInstanceLock and before the 'ready' event.
-if (process.env.PODIVERSE_DATA) app.setPath('userData', process.env.PODIVERSE_DATA);
+if (process.env.CASTSPACE_DATA) app.setPath('userData', process.env.CASTSPACE_DATA);
 // Allow only one program instance; a second instance quits and brings the first one to the front (see 'second-instance' below)
-// Windows: the app id groups the taskbar buttons and links shortcuts, notifications and the media overlay to Podiverse
+// Windows: the app id groups the taskbar buttons and links shortcuts, notifications and the media overlay to CastSpace
 // (the same id as build.appId in package.json, which the installer gives to its shortcuts)
-if (process.platform === 'win32') app.setAppUserModelId('app.podiverse.desktop');
+if (process.platform === 'win32') app.setAppUserModelId('app.castspace.desktop');
 // Start-up times (ms since the main process began): written to startup-times.json in the data folder after the start, so that a slow
 // start can be analysed (also the marks of the UI, see 'app:startup' in app.js)
 const T0 = Date.now(), startMarks = [];
@@ -83,13 +82,13 @@ let db = null;
 // Default folders inside the data folder: { downloads, art } - set at startup
 let dirs = {};
 // Identification used towards feed and media servers
-const UA = `Podiverse/${app.getVersion()} (+podcast client)`;
+const UA = `CastSpace/${app.getVersion()} (+podcast client)`;
 
 /* ---------- Settings ---------- */
 // Supported UI languages (codes as in renderer/i18n-*.js)
 const LANGS = ['de', 'en', 'da', 'fr', 'ga', 'it', 'nl', 'no', 'pt', 'sv', 'es'];
 // Selectable button colors (the actual color values are in renderer/styles.css)
-const ACCENTS = ['purple', 'blue', 'teal', 'green', 'orange', 'red', 'pink'];
+const ACCENTS = ['petrol', 'red', 'orange', 'green', 'blue', 'purple', 'pink', 'gray'];
 // Update intervals in milliseconds ('never' = 0 = no automatic update)
 const INTERVALS = { never: 0, '1h': 3600e3, '6h': 6 * 3600e3, '12h': 12 * 3600e3, '1d': 864e5, '1w': 7 * 864e5 };
 // Periods of the 'Latest episodes' view: only episodes published within this period are shown. 'refresh' = published since the update
@@ -97,21 +96,21 @@ const INTERVALS = { never: 0, '1h': 3600e3, '6h': 6 * 3600e3, '12h': 12 * 3600e3
 const LATEST_RANGES = { refresh: -1, '24h': 864e5, '48h': 2 * 864e5, '7d': 7 * 864e5, '14d': 14 * 864e5, '1m': 30 * 864e5, all: 0 };
 // Allowed skip distances (seconds) of the forward/back buttons
 const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
-// Default values of all settings. accent = button color: until the user picks a color (accentChosen) the default 'teal' applies.
+// Default values of all settings. accent = button color: until the user picks a color (accentChosen) the default 'petrol' (the colors of the app icon) applies.
 // autoDeleteDl = delete a downloaded episode after it has been played to the end, discoverOn = the 'Discover' view (search in the Apple directory and charts) is available.
 // notifyNew / notifyDl / notifyNext = notifications of new episodes, finished downloads and the next episode of the queue,
 // confirmUnsub = ask before unsubscribing from a podcast, latestRange = period of the 'Latest episodes' view (see LATEST_RANGES), lastRefresh = time of the last full update (used for the interval),
 // prevRefresh = time of the full update before it (start of the period 'since the last update'),
 // syncDir = folder of the synchronisation across devices ('' = off, see sync.js), deviceId = random id of this device for the synchronisation,
 // syncSettings = also synchronise the settings of SYNCED_SETTINGS, setTs = time stamps of their last change { key: ms },
-// updateCheck = look for a new version of Podiverse (see the section 'Update notice'), updateLast = time of the last automatic check,
+// updateCheck = look for a new version of CastSpace (see the section 'Update notice'), updateLast = time of the last automatic check,
 // homeOn = the view 'Recommendations' is available, recExternal = it also recommends podcasts that are not subscribed (podcast directories),
 // dirSource = podcast directories of 'Discover' and the recommendations: 'both', 'apple' or 'pi' (Podcast Index),
 // wpUrl / wpUser / wpSecret = synchronisation through WordPress (see wpsync.js; '' = off): address of the plugin's interface, user name,
 // keys of this device (JSON { priv, pub, enc }, encrypted like gpPass - the password itself is not stored)
 // gpService / gpServer / gpUser / gpPass = gpodder synchronisation ('' = off, 'nextcloud' or 'gpodder'; see gpodder.js) - the password is stored
 // encrypted with the key store of the system (safeStorage), see gpPassword
-// startView = view shown at program start (see START_VIEWS), bundleIcon = color of the custom icon set on the macOS app (see setAppIcon)
+// startView = view shown at program start (see START_VIEWS)
 // Download rules (see the section 'Download rules'): autoDeleteDays = played downloads are deleted this many days after playing (0 = at
 // once; only with autoDeleteDl), dlKeepN = per podcast only the newest N downloads are kept (0 = all; a podcast can have its own number),
 // dlMaxGB = storage limit of the downloads in GB (0 = none), dlNoMetered = automatic downloads not over mobile/tethering/metered
@@ -119,7 +118,7 @@ const SKIPS = [5, 10, 15, 30, 45, 60, 90, 120];
 const START_VIEWS = ['nowplaying', 'home', 'discover', 'shows', 'latest', 'playlists', 'saved', 'downloads', 'history'];
 // Allowed values of the download rules (days after playing, downloads per podcast, storage limit in GB)
 const DL_DAYS = [0, 1, 3, 7, 14, 30], DL_KEEP = [0, 1, 2, 3, 5, 10, 20], DL_GB = [0, 1, 2, 5, 10, 20, 50, 100];
-const DEFAULTS = { autoDeleteDays: 0, dlKeepN: 0, dlMaxGB: 0, dlNoMetered: false, dlTimeOn: false, dlFrom: '22:00', dlTo: '06:00', startView: 'shows', bundleIcon: '', gpService: '', gpServer: '', gpUser: '', gpPass: '', wpUrl: '', wpUser: '', wpSecret: '', syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, homeOn: true, recExternal: true, dirSource: 'both', notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'teal', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0, historyOn: true, histClear: 0, reviewHide: 0, snipV: 0 };
+const DEFAULTS = { autoDeleteDays: 0, dlKeepN: 0, dlMaxGB: 0, dlNoMetered: false, dlTimeOn: false, dlFrom: '22:00', dlTo: '06:00', startView: 'shows', gpService: '', gpServer: '', gpUser: '', gpPass: '', wpUrl: '', wpUser: '', wpSecret: '', syncDir: '', deviceId: '', syncSettings: false, setTs: {}, updateCheck: true, updateLast: 0, homeOn: true, recExternal: true, dirSource: 'both', notifyNew: true, notifyDl: true, notifyNext: true, dlParallel: 1, downloadDir: '', stats: true, skipBack: 15, skipFwd: 30, lang: 'auto', theme: 'auto', accent: 'petrol', accentChosen: false, interval: '1d', onStart: true, autoDeleteDl: false, discoverOn: true, latestRange: '7d', confirmUnsub: true, lastRefresh: 0, prevRefresh: 0, historyOn: true, histClear: 0, reviewHide: 0, snipV: 0 };
 // Settings that are synchronised across devices if syncSettings is on. Not synchronised are the ones that belong to a device: folders
 // (downloads, synchronisation), parallel downloads (depends on the connection), the device id and the times of the last updates.
 const SYNCED_SETTINGS = ['lang', 'theme', 'accent', 'accentChosen', 'skipBack', 'skipFwd', 'interval', 'onStart', 'autoDeleteDl', 'discoverOn',
@@ -174,7 +173,6 @@ function setSettings(p, save = true, opts = {}) {
   if (typeof p.historyOn === 'boolean') settings.historyOn = p.historyOn;
   if (Number.isFinite(p.histClear) && p.histClear >= 0) settings.histClear = p.histClear;
   if (Number.isInteger(p.reviewHide) && p.reviewHide >= 0 && p.reviewHide < 10000) settings.reviewHide = p.reviewHide;
-  if (typeof p.bundleIcon === 'string' && /^[a-z]{0,10}$/.test(p.bundleIcon)) settings.bundleIcon = p.bundleIcon;
   if (START_VIEWS.includes(p.startView)) settings.startView = p.startView;
   if (DL_DAYS.includes(p.autoDeleteDays)) settings.autoDeleteDays = p.autoDeleteDays;
   if (DL_KEEP.includes(p.dlKeepN)) settings.dlKeepN = p.dlKeepN;
@@ -211,7 +209,7 @@ function applyTheme() {
   if (win && !win.isDestroyed()) win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff');
 }
 // Settings that are passed on to the UI (including the system languages for automatic language detection, and the program version)
-const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'teal', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn, latestRange: settings.latestRange, confirmUnsub: settings.confirmUnsub,
+const publicSettings = () => ({ lang: settings.lang, theme: settings.theme, accent: settings.accentChosen ? settings.accent : 'petrol', country: country(), dlParallel: settings.dlParallel, downloadDir: settings.downloadDir, dlDirNow: settings.downloadDir || (dirs.downloads || ''), stats: settings.stats, skipBack: settings.skipBack, skipFwd: settings.skipFwd, interval: settings.interval, onStart: settings.onStart, autoDeleteDl: settings.autoDeleteDl, discoverOn: settings.discoverOn, latestRange: settings.latestRange, confirmUnsub: settings.confirmUnsub,
   notifyNew: settings.notifyNew, notifyDl: settings.notifyDl, notifyNext: settings.notifyNext, syncDir: settings.syncDir, syncSettings: settings.syncSettings, updateCheck: settings.updateCheck, homeOn: settings.homeOn, recExternal: settings.recExternal, startView: settings.startView, autoDeleteDays: settings.autoDeleteDays, dlKeepN: settings.dlKeepN, dlMaxGB: settings.dlMaxGB,
   dlNoMetered: settings.dlNoMetered, dlTimeOn: settings.dlTimeOn, dlFrom: settings.dlFrom, dlTo: settings.dlTo, dirSource: settings.dirSource, piAvailable: PI.available(),
   historyOn: settings.historyOn, reviewHide: settings.reviewHide, rosetta: !!app.runningUnderARM64Translation,
@@ -267,7 +265,7 @@ const sha1 = (s) => crypto.createHash('sha1').update(s).digest('hex');
 const MIME = { '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.wav': 'audio/wav',
   '.flac': 'audio/flac', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.jpg': 'image/jpeg' };
 
-// Serves a local file as an HTTP response (for podiverse-media:// and podiverse-art://).
+// Serves a local file as an HTTP response (for castspace-media:// and castspace-art://).
 // Supports 'Range' requests (partial content) that the media player needs for seeking and preloading:
 //   206 + Content-Range for a valid range, 416 for an invalid one, otherwise 200 with the whole file.
 // cache: optional Cache-Control header (covers never change).
@@ -355,7 +353,7 @@ function rememberUnreadable(url, text) {
 let updater = null, upJob = 0;
 const upJobs = new Map();
 function startUpdater() {
-  updater = utilityProcess.fork(path.join(__dirname, 'updater.js'), [], { serviceName: 'Podiverse Updater' });
+  updater = utilityProcess.fork(path.join(__dirname, 'updater.js'), [], { serviceName: 'CastSpace Updater' });
   updater.on('message', (m) => {
     if (m.id) { const j = upJobs.get(m.id); upJobs.delete(m.id); if (j) { if (m.error !== undefined) j.reject(new Error(m.error)); else j.resolve(m.result); } return; }
     if (m.event === 'progress' && upProgress) upProgress(m);
@@ -374,7 +372,7 @@ function startUpdater() {
     // the synchronisation runs in the update process: start it again if it stopped unexpectedly
     if ((settings.syncDir || gpCfg() || wpCfg()) && !quitting) setTimeout(() => { if (!updater && !quitting) startUpdater(); }, 5000);
   });
-  updater.postMessage({ type: 'init', db: path.join(app.getPath('userData'), 'podiverse.db'), userAgent: UA });
+  updater.postMessage({ type: 'init', db: path.join(app.getPath('userData'), 'castspace.db'), userAgent: UA });
   if (settings.syncDir) updater.postMessage({ type: 'syncConfig', ...syncCfg() });
   if (gpCfg()) updater.postMessage({ type: 'gpConfig', cfg: gpCfg() });
   if (wpCfg()) updater.postMessage({ type: 'wpConfig', cfg: wpCfg() });
@@ -408,7 +406,7 @@ function flushNewEpisodes() {
 // ('Check now' in the settings). Only the public release information is requested - nothing about the user is sent. A newer version is
 // passed to the UI ('update:state'), which shows a notice with a link to the release page; nothing is downloaded or installed.
 // Result: { state: 'new' | 'current' | 'error', version, url, error }.
-const UPDATE_REPO = 'Chrisski333/Podiverse';
+const UPDATE_REPO = 'Chrisski333/CastSpace';
 let updateInfo = null;
 // Compares versions 'x.y.z' (a 'v' in front is ignored): > 0 if a is newer
 const cmpVersion = (a, b) => { const p = (v) => String(v).replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0); const x = p(a), y = p(b); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
@@ -434,67 +432,6 @@ function updateTick() {
   checkUpdate();
 }
 
-/* ---------- App icon in the button color ---------- */
-// The UI draws the icon (PNG, 512 px; on macOS 1024 px in the shape of macOS icons, with margin and shadow) and passes it here:
-//   macOS    Dock icon of the running program (app.dock.setIcon), and as the custom icon of the app itself (as with 'Get Info' in the
-//            Finder: NSWorkspace setIcon via osascript), so that the Dock at the start, the Finder and Launchpad show it too
-//   Windows  window icon, and the icon of the program's shortcuts (start menu, desktop, pinned to the taskbar): Windows shows the icon of
-//            the start menu shortcut in the taskbar, because Podiverse uses its own app id (setAppUserModelId). The icon is stored as an .ico
-//            file with a name per color (a new name, so that the icon cache of Windows does not keep the old picture).
-//   Linux    window icon
-// Teal (accent 'teal') is the original icon: the custom icon of the app is removed again and the shortcuts get the icon of the program file.
-const ICON_DIR = () => path.join(app.getPath('userData'), 'Icons');
-// .ico file with PNG images of several sizes (Windows Vista and later read PNG inside .ico)
-function icoFrom(img) {
-  const pngs = [256, 64, 48, 32, 24, 16].map((n) => ({ n, data: img.resize({ width: n, height: n, quality: 'best' }).toPNG() }));
-  const head = Buffer.alloc(6 + 16 * pngs.length);
-  head.writeUInt16LE(0, 0); head.writeUInt16LE(1, 2); head.writeUInt16LE(pngs.length, 4);
-  let off = head.length;
-  pngs.forEach(({ n, data }, i) => {
-    const o = 6 + 16 * i;
-    head.writeUInt8(n >= 256 ? 0 : n, o); head.writeUInt8(n >= 256 ? 0 : n, o + 1); head.writeUInt8(0, o + 2); head.writeUInt8(0, o + 3);
-    head.writeUInt16LE(1, o + 4); head.writeUInt16LE(32, o + 6); head.writeUInt32LE(data.length, o + 8); head.writeUInt32LE(off, o + 12);
-    off += data.length;
-  });
-  return Buffer.concat([head, ...pngs.map((p) => p.data)]);
-}
-// Shortcuts of Podiverse whose icon follows the color (only shortcuts that start this program)
-function winShortcuts() {
-  const ad = app.getPath('appData');
-  return [path.join(ad, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Podiverse.lnk'), path.join(app.getPath('desktop'), 'Podiverse.lnk'),
-    path.join(ad, 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar', 'Podiverse.lnk')]
-    .filter((p) => { try { return fs.existsSync(p) && path.resolve(shell.readShortcutLink(p).target).toLowerCase() === process.execPath.toLowerCase(); } catch { return false; } });
-}
-function setAppIcon(dataUrl, accent) {
-  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,') || dataUrl.length > 8e6) return;
-  const img = nativeImage.createFromDataURL(dataUrl);
-  if (img.isEmpty()) return;
-  const k = /^[a-z]{3,10}$/.test(accent || '') ? accent : 'teal', original = k === 'teal';
-  try { fs.mkdirSync(ICON_DIR(), { recursive: true }); } catch { /* the folder exists */ }
-  if (process.platform === 'darwin') {
-    if (app.dock) app.dock.setIcon(img);
-    // the app bundle (…/Podiverse.app) - only in the installed program, not when running from the source folder
-    const bundle = path.resolve(process.execPath, '..', '..', '..');
-    if (!app.isPackaged || !bundle.endsWith('.app')) return;
-    // (only when the color changed since the last time - the custom icon stays on the app; setting it again at every start would
-    // cost time and make the Dock and the Finder redraw it)
-    if (settings.bundleIcon === k) return;
-    const png = path.join(ICON_DIR(), `podiverse-${k}-mac.png`);
-    try { if (!original) fs.writeFileSync(png, img.toPNG()); } catch { return; }
-    const script = "function run(a) { ObjC.import('AppKit'); var img = a[0] ? $.NSImage.alloc.initWithContentsOfFile(a[0]) : null; " +
-      'return $.NSWorkspace.sharedWorkspace.setIconForFileOptions(img, a[1], 0); }';
-    execFile('osascript', ['-l', 'JavaScript', '-e', script, original ? '' : png, bundle], (err) => { if (err) console.warn('app icon:', err.message); else setSettings({ bundleIcon: k }); });
-  } else if (process.platform === 'win32') {
-    if (win && !win.isDestroyed()) win.setIcon(img);
-    let ico = process.execPath;
-    if (!original) {
-      ico = path.join(ICON_DIR(), `podiverse-${k}.ico`);
-      try { if (!fs.existsSync(ico)) fs.writeFileSync(ico, icoFrom(img)); } catch { return; }
-    }
-    for (const lnk of winShortcuts()) { try { shell.writeShortcutLink(lnk, 'update', { icon: ico, iconIndex: 0 }); } catch { /* no rights */ } }
-  } else if (win && !win.isDestroyed()) win.setIcon(img);
-}
-
 /* ---------- gpodder synchronisation (podcast apps on other devices, e.g. AntennaPod) ---------- */
 // Runs in the update process (see gpodder.js); here: the account (password encrypted with safeStorage - prefix 'enc:'; where the system
 // offers no key store, e.g. Linux without a keyring, it is only base64 encoded - prefix 'b64:'), the configuration and its state.
@@ -514,12 +451,12 @@ const gpDecrypt = (v) => {
   return '';
 };
 const gpSeal = (pass) => (safeStorage.isEncryptionAvailable() ? 'enc:' + safeStorage.encryptString(pass).toString('base64') : 'b64:' + Buffer.from(pass, 'utf8').toString('base64'));
-// Configuration for the update process (null = off). The device id identifies Podiverse on the server (gpodder.net lists it as a device).
+// Configuration for the update process (null = off). The device id identifies CastSpace on the server (gpodder.net lists it as a device).
 function gpCfg() {
   if (!settings.gpService || !settings.gpUser || !settings.gpPass) return null;
   if (settings.gpService === 'nextcloud' && !settings.gpServer) return null;
-  return { service: settings.gpService, server: settings.gpServer, user: settings.gpUser, pass: gpPassword(), deviceId: 'podiverse-' + settings.deviceId.slice(0, 8),
-    deviceName: 'Podiverse (' + os.hostname().replace(/\.local$/i, '') + ')' };
+  return { service: settings.gpService, server: settings.gpServer, user: settings.gpUser, pass: gpPassword(), deviceId: 'castspace-' + settings.deviceId.slice(0, 8),
+    deviceName: 'CastSpace (' + os.hostname().replace(/\.local$/i, '') + ')' };
 }
 // New account data from the settings (p = { service, server, user, pass }; pass undefined = keep the stored password). Another server or
 // user starts the synchronisation anew (first synchronisation: the lists are joined). Returns the state after a first round.
@@ -540,7 +477,7 @@ async function gpSet(p) {
 /* ---------- Synchronisation across devices ---------- */
 // Runs in the update process (see sync.js); the main process chooses the folder, passes the configuration on and reacts to changes.
 // The files go into the sub folder SYNC_SUB of the chosen folder (unless the chosen folder is that sub folder already).
-const SYNC_SUB = 'Podiverse Sync';
+const SYNC_SUB = 'CastSpace Sync';
 let syncStatus = { on: false };
 // Synchronised settings with their time stamps for the update process (null = the settings are not synchronised)
 const syncSettingsData = () => (settings.syncSettings ? { values: Object.fromEntries(SYNCED_SETTINGS.map((k) => [k, settings[k]])), ts: { ...settings.setTs } } : null);
@@ -592,7 +529,7 @@ function wpConfigure() {
 async function wpConnect(p) {
   try {
     const r = await updaterCall('wpRegister', { p: { url: String(p.url || ''), user: String(p.user || '').trim(), password: String(p.password || ''),
-      deviceId: settings.deviceId, name: os.hostname().replace(/\.local$/i, ''), platform: process.platform, app: 'Podiverse ' + app.getVersion() } });
+      deviceId: settings.deviceId, name: os.hostname().replace(/\.local$/i, ''), platform: process.platform, app: 'CastSpace ' + app.getVersion() } });
     setSettings({ wpUrl: r.base, wpUser: r.user, wpSecret: gpSeal(JSON.stringify(r.secret)) });
     wpCode = { code: r.code, expires: r.expires };
     wpStatus = { on: true, kind: 'wp', state: 'pending', base: r.base, user: r.user, devices: [] };
@@ -1276,19 +1213,19 @@ function updateControls(update) {
 
 /* ---------- macOS menu bar ---------- */
 // macOS always shows a menu bar. Instead of Electron's standard menu (English, with developer entries such as 'Reload' or 'Toggle
-// Developer Tools') Podiverse has its own menu. Its texts come from the UI: after every language change the renderer sends them
+// Developer Tools') CastSpace has its own menu. Its texts come from the UI: after every language change the renderer sends them
 // (menu:labels, translated with the files i18n-*.js) together with the switches that show or hide entries (Discover, statistics).
 // Until then English texts are used. A click sends 'menu:cmd' with the command name to the renderer, which carries it out like the
-// matching button. PODIVERSE_MAC_MENU=1 builds the menu on other systems too (for testing only).
-const MAC_MENU = process.platform === 'darwin' || !!process.env.PODIVERSE_MAC_MENU;
+// matching button. CASTSPACE_MAC_MENU=1 builds the menu on other systems too (for testing only).
+const MAC_MENU = process.platform === 'darwin' || !!process.env.CASTSPACE_MAC_MENU;
 const MENU_EN = {
-  about: 'About Podiverse', settings: 'Settings…', hide: 'Hide Podiverse', hideOthers: 'Hide Others', showAll: 'Show All', quit: 'Quit Podiverse',
+  about: 'About CastSpace', settings: 'Settings…', hide: 'Hide CastSpace', hideOthers: 'Hide Others', showAll: 'Show All', quit: 'Quit CastSpace',
   file: 'File', addFeed: 'Add Feed…', import: 'Import OPML…', export: 'Export OPML…', refresh: 'Refresh All', close: 'Close Window',
   edit: 'Edit', undo: 'Undo', redo: 'Redo', cut: 'Cut', copy: 'Copy', paste: 'Paste', selectAll: 'Select All',
   view: 'View', nowplaying: 'Now Playing', home: 'Recommendations', discover: 'Discover', shows: 'Shows', latest: 'Latest Episodes', playlists: 'Playlists', saved: 'Saved', downloads: 'Downloads', history: 'History', review: 'Year in Review',
   search: 'Search', stats: 'Statistics', fullscreen: 'Enter Full Screen',
   playback: 'Playback', playPause: 'Play/Pause', back: 'Skip Back', fwd: 'Skip Forward',
-  window: 'Window', minimize: 'Minimize', zoom: 'Zoom', front: 'Bring All to Front', help: 'Help', helpItem: 'Podiverse Help',
+  window: 'Window', minimize: 'Minimize', zoom: 'Zoom', front: 'Bring All to Front', help: 'Help', helpItem: 'CastSpace Help',
 };
 let menuState = { labels: MENU_EN, discoverOn: true, homeOn: true, historyOn: true, stats: true, review: false };
 function buildMacMenu(update) {
@@ -1298,7 +1235,7 @@ function buildMacMenu(update) {
   const views = ['nowplaying', 'home', 'discover', 'shows', 'latest', 'playlists', 'saved', 'downloads', 'history']
     .filter((v) => (v !== 'discover' || menuState.discoverOn) && (v !== 'home' || menuState.homeOn) && (v !== 'history' || menuState.historyOn));
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: 'Podiverse', submenu: [
+    { label: 'CastSpace', submenu: [
       // (own window of the UI instead of the standard panel: it shows the icon in the chosen color)
       { label: L.about, click: cmd('about') }, { type: 'separator' },
       { label: L.settings, accelerator: 'CmdOrCtrl+,', click: cmd('settings') }, { type: 'separator' },
@@ -1464,7 +1401,7 @@ function queryInWorker(op, args) {
     }
     const id = ++queryJob;
     queryJobs.set(id, { resolve, reject });
-    queryWorker.postMessage({ id, file: path.join(app.getPath('userData'), 'podiverse.db'), op, args });
+    queryWorker.postMessage({ id, file: path.join(app.getPath('userData'), 'castspace.db'), op, args });
   });
 }
 // Runs a query in the worker thread; if that fails, here (fallback)
@@ -1857,12 +1794,12 @@ function registerIpc() {
   handle('opml:export', async (filter) => {
     const rows = exportableShows(filter);
     if (!rows.length) return 0;
-    const r = await dialog.showSaveDialog(win, { defaultPath: 'Podiverse-subscriptions.opml', filters: [{ name: 'OPML', extensions: ['opml'] }] });
+    const r = await dialog.showSaveDialog(win, { defaultPath: 'CastSpace-subscriptions.opml', filters: [{ name: 'OPML', extensions: ['opml'] }] });
     if (r.canceled) return null;
     // Escape XML special characters in attribute values
     const esc = (s) => String(s || '').replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
     const lines = rows.map((s) => `    <outline type="rss" text="${esc(s.title)}" title="${esc(s.title)}" xmlUrl="${esc(s.feed_url)}"/>`);
-    await fs.promises.writeFile(r.filePath, `<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0">\n  <head><title>Podiverse subscriptions</title></head>\n  <body>\n${lines.join('\n')}\n  </body>\n</opml>\n`);
+    await fs.promises.writeFile(r.filePath, `<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0">\n  <head><title>CastSpace subscriptions</title></head>\n  <body>\n${lines.join('\n')}\n  </body>\n</opml>\n`);
     return rows.length;
   });
   // Set the window title (shows 'Podcast - Episode' during playback)
@@ -1870,7 +1807,7 @@ function registerIpc() {
   ipcMain.handle('feed:saveDebug', async (_e, url, title) => {
     const text = unreadable.get(String(url || '').trim());
     if (text === undefined) return 'none';
-    const r = await dialog.showSaveDialog(win, { title: String(title || ''), defaultPath: path.join(app.getPath('downloads'), 'podiverse-feed.xml'), filters: [{ name: 'XML', extensions: ['xml'] }] });
+    const r = await dialog.showSaveDialog(win, { title: String(title || ''), defaultPath: path.join(app.getPath('downloads'), 'castspace-feed.xml'), filters: [{ name: 'XML', extensions: ['xml'] }] });
     if (r.canceled || !r.filePath) return 'cancelled';
     await fs.promises.writeFile(r.filePath, text, 'utf8');
     return 'saved';
@@ -1901,8 +1838,6 @@ function registerIpc() {
   });
   // Long tasks of the UI (see perfLog)
   ipcMain.handle('app:perf', (_e, what, ms) => { if (Number.isFinite(ms) && ms > 0) perfLog('ui', what, ms); });
-  // App icon in the color chosen in the settings (drawn by the UI in the shape of the system, see applyAppIcon in app.js); see setAppIcon
-  ipcMain.handle('app:icon', (_e, dataUrl, accent) => setAppIcon(dataUrl, accent));
   // Start-up times of the UI (ms since the main process began): written together with the own marks to startup-times.json
   ipcMain.handle('app:startup', (_e, ui) => {
     startUi = Object.fromEntries((Array.isArray(ui) ? ui : []).filter((m) => Array.isArray(m) && typeof m[0] === 'string' && Number.isFinite(m[1])).map(([n, t]) => [n.slice(0, 40), Math.round(t - T0)]));
@@ -1910,7 +1845,7 @@ function registerIpc() {
   });
   // Brings the window to the front (click on a notification)
   ipcMain.handle('app:show', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
-  ipcMain.handle('title:set', (_e, s) => { if (win && !win.isDestroyed()) win.setTitle(String(s || 'Podiverse').slice(0, 300)); });
+  ipcMain.handle('title:set', (_e, s) => { if (win && !win.isDestroyed()) win.setTitle(String(s || 'CastSpace').slice(0, 300)); });
   // Read/change settings. After a change the color scheme and download parallelism are applied immediately.
   ipcMain.handle('settings:get', () => publicSettings());
   ipcMain.handle('settings:set', (_e, p) => {
@@ -1964,7 +1899,7 @@ function registerIpc() {
 function createWindow() {
   win = new BrowserWindow({
     width: 1280, height: 820, minWidth: 900, minHeight: 600,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff', title: 'Podiverse', show: false, autoHideMenuBar: true,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff', title: 'CastSpace', show: false, autoHideMenuBar: true,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, autoplayPolicy: 'no-user-gesture-required' },
@@ -1987,21 +1922,21 @@ app.whenReady().then(async () => {
   loadSettings(); applyTheme();
   if (!settings.deviceId) setSettings({ deviceId: crypto.randomBytes(16).toString('hex') });
   // Open (or create) the database inside the data folder
-  db = DB.open(path.join(app.getPath('userData'), 'podiverse.db'));
+  db = DB.open(path.join(app.getPath('userData'), 'castspace.db'));
   mark('database');
   // Downloads that were running when the program ended are not running any more
   run("UPDATE episodes SET dl_state=NULL WHERE dl_state IN ('queued','downloading')");
 
-  // podiverse-media://f/<episode id>: serves the downloaded file of the episode (the path comes from the database, never from the URL)
-  protocol.handle('podiverse-media', async (req) => {
+  // castspace-media://f/<episode id>: serves the downloaded file of the episode (the path comes from the database, never from the URL)
+  protocol.handle('castspace-media', async (req) => {
     lastAct = 'media file';
     const id = Number(new URL(req.url).pathname.replace(/\D/g, ''));
     const ep = get('SELECT dl_path FROM episodes WHERE id=?', id);
     if (!ep || !ep.dl_path || !fs.existsSync(ep.dl_path)) return new Response(null, { status: 404 });
     return serveFile(ep.dl_path, req, MIME[path.extname(ep.dl_path).toLowerCase()] || 'application/octet-stream');
   });
-  // podiverse-art://a/?u=<image URL>: serves the cached cover (loaded and resized on demand; only http/https allowed)
-  protocol.handle('podiverse-art', async (req) => {
+  // castspace-art://a/?u=<image URL>: serves the cached cover (loaded and resized on demand; only http/https allowed)
+  protocol.handle('castspace-art', async (req) => {
     lastAct = 'cover';
     const u = new URL(req.url).searchParams.get('u');
     if (!u || !/^https?:\/\//i.test(u)) return new Response(null, { status: 400 });
@@ -2014,7 +1949,9 @@ app.whenReady().then(async () => {
 
   registerIpc();
   // macOS: own menu bar in the language of the UI (see buildMacMenu); Windows/Linux: no menu
-  if (MAC_MENU) { app.setAboutPanelOptions({ applicationName: 'Podiverse', applicationVersion: app.getVersion() }); buildMacMenu({}); }
+  // macOS, started from the source folder (npm start): the Dock shows the app icon instead of Electron's (the installed app has it in its bundle)
+  if (process.platform === 'darwin' && !app.isPackaged && app.dock) { try { app.dock.setIcon(path.join(__dirname, '..', 'build', 'icon-mac.png')); } catch { /* keep Electron's */ } }
+  if (MAC_MENU) { app.setAboutPanelOptions({ applicationName: 'CastSpace', applicationVersion: app.getVersion() }); buildMacMenu({}); }
   else Menu.setApplicationMenu(null);
   createWindow();
   mark('window created');
@@ -2024,14 +1961,14 @@ app.whenReady().then(async () => {
   afterUi(() => setTimeout(startCleaner, 5000));
   afterUi(() => setTimeout(() => { if (settings.onStart) refreshAll(false, { startup: true }); }, 2000));
 
-  // Development/testing only: PODIVERSE_SHOT=<file.png> saves a screenshot after loading and quits the program
+  // Development/testing only: CASTSPACE_SHOT=<file.png> saves a screenshot after loading and quits the program
   win.webContents.once('did-finish-load', () => {
-    if (process.env.PODIVERSE_SHOT) {
+    if (process.env.CASTSPACE_SHOT) {
       setTimeout(async () => {
         const img = await win.webContents.capturePage();
-        fs.writeFileSync(process.env.PODIVERSE_SHOT, img.toPNG());
+        fs.writeFileSync(process.env.CASTSPACE_SHOT, img.toPNG());
         app.quit();
-      }, Number(process.env.PODIVERSE_SHOT_DELAY) || 3000);
+      }, Number(process.env.CASTSPACE_SHOT_DELAY) || 3000);
     }
   });
   // Afterwards a timer checks every minute whether the interval of the automatic update has elapsed
@@ -2052,12 +1989,12 @@ app.whenReady().then(async () => {
 // shows. The time it finished is noted in the start times ('cleanup done').
 function startCleaner() {
   try {
-    const c = utilityProcess.fork(path.join(__dirname, 'cleaner.js'), [], { serviceName: 'Podiverse Cleanup' });
+    const c = utilityProcess.fork(path.join(__dirname, 'cleaner.js'), [], { serviceName: 'CastSpace Cleanup' });
     c.once('message', (m) => {
       mark(m && m.done ? 'cleanup done' : 'cleanup failed'); if (startUi) writeStartupTimes();
       if (m && m.done && m.resnip != null) { setSettings({ snipV: 2 }); if (m.resnip) dataChanged('eps'); }
     });
-    c.postMessage({ db: path.join(app.getPath('userData'), 'podiverse.db'), dirs: [dirs.downloads, settings.downloadDir], started: T0, syncOn: !!(settings.syncDir || settings.wpSecret), resnip: settings.snipV < 2 });
+    c.postMessage({ db: path.join(app.getPath('userData'), 'castspace.db'), dirs: [dirs.downloads, settings.downloadDir], started: T0, syncOn: !!(settings.syncDir || settings.wpSecret), resnip: settings.snipV < 2 });
   } catch (e) { console.warn('cleanup:', e.message); }
 }
 // Second program start: restore and focus the existing window

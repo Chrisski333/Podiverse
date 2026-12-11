@@ -1,22 +1,22 @@
-# Builds the installable packages of Podiverse on GitHub's own machines, so that each platform is built on its own system:
-#   macOS   -> .dmg + .zip as one universal app that runs natively on Apple silicon and on Intel (since 2.1.0: before, separate packages
-#              for arm64 and x64 - the Intel package on a Mac with Apple silicon runs translated by Rosetta and starts much more slowly)
+# Builds the installable packages of CastSpace on GitHub's own machines, so that each platform is built on its own system:
+#   macOS   -> .dmg + .zip as one universal app that runs natively on Apple silicon and on Intel (an Intel-only package would run
+#              translated by Rosetta on a Mac with Apple silicon and start much more slowly)
 #   Windows -> NSIS installer + portable .exe
 #   Linux   -> AppImage + .deb (Debian/Ubuntu) + .rpm (Fedora, openSUSE) + .pkg.tar.xz (Arch, e.g. CachyOS)
 # Started by hand (Actions tab -> "Build" -> "Run workflow", once this file is on the default branch), by pushing a tag such as v1.5.1,
-# or by a push to a development branch (main-*) whose commit message contains "[build]" (other pushes skip the build right away).
+# or by a push to main or a development branch (main-*) whose commit message contains "[build]" (other pushes skip the build right away).
 # The packages are published as a GitHub release named after the version in package.json (e.g. v1.6.2); building the same version
 # again replaces its files. Releases do not count towards the storage for Actions artifacts. They are not signed (no certificates).
 # Clean-up (job 'cleanup'): the newest release is kept; older ones are deleted once a newer release has existed for 7 days, and at most
-# 10 releases are kept - beyond that the oldest are deleted right away. Old build artifacts (from before the switch to releases) are
-# deleted as well. The same clean-up also runs daily - GitHub runs such schedules only for workflows on the default branch.
+# 10 releases are kept - beyond that the oldest are deleted right away. The same clean-up also runs daily - GitHub runs such schedules
+# only for workflows on the default branch.
 name: Build
 
 on:
   workflow_dispatch:
   push:
     tags: ['v*']
-    branches: ['main-*']
+    branches: ['main', 'main-*']
   schedule:
     - cron: '17 3 * * *'   # daily clean-up only (see the job 'cleanup')
 
@@ -42,8 +42,8 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG exists - its files will be replaced"
           else
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "Podiverse ${TAG#v}" \
-              --notes "Podiverse ${TAG#v} – built from commit ${GITHUB_SHA::7}. Not signed: on macOS open the app the first time with right click → Open; Windows SmartScreen may warn."
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "CastSpace ${TAG#v}" \
+              --notes "CastSpace ${TAG#v} – built from commit ${GITHUB_SHA::7}. Not signed: on macOS open the app the first time with right click → Open; Windows SmartScreen may warn."
           fi
           # The WordPress plugin 'CastSpace Sync for WordPress' (folder wordpress/castspace-sync) as a zip to install in WordPress
           # (Plugins → Add New → Upload Plugin); the zip holds the folder castspace-sync, as WordPress expects
@@ -105,7 +105,7 @@ jobs:
           if [ ${#files[@]} -eq 0 ]; then echo "no packages found"; exit 1; fi
           gh release upload "$TAG" "${files[@]}" --clobber
 
-  # Deletes older releases (7 days after a newer one appeared; at most 10 are kept) and the old build artifacts.
+  # Deletes older releases (7 days after a newer one appeared; at most 10 are kept).
   # Runs after a build only if all three platforms succeeded (a failed build leaves the previous releases alone), and on the daily schedule.
   cleanup:
     needs: build
@@ -113,7 +113,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      actions: write
     steps:
       - uses: actions/github-script@v9
         with:
@@ -136,8 +135,3 @@ jobs:
                 core.info(`${list[i].tag}: deleted (${tooMany ? 'more than ' + MAX_RELEASES + ' releases' : 'replaced on ' + new Date(replacedAt).toISOString().slice(0, 10)})`);
               } else core.info(`${list[i].tag}: kept until ${new Date(replacedAt + KEEP).toISOString().slice(0, 10)}`);
             }
-            // Build artifacts from before the switch to releases: no longer needed, they only take storage
-            const arts = (await github.paginate(github.rest.actions.listArtifactsForRepo, { owner, repo, per_page: 100 }))
-              .filter((a) => !a.expired && /^Podiverse-(mac|windows|linux)$/.test(a.name));
-            for (const a of arts) await github.rest.actions.deleteArtifact({ owner, repo, artifact_id: a.id });
-            if (arts.length) core.info(`old build artifacts deleted: ${arts.length}`);
